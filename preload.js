@@ -16,4 +16,5 @@ contextBridge.exposeInMainWorld('quai', {
   onDockerEvent: (cb) => ipcRenderer.on('docker-event', (_e, d) => cb(d)),
   onEngineLive: (cb) => ipcRenderer.on('engine-live', (_e, d) => cb(d)),
   onOpenProject: (cb) => ipcRenderer.on('open-project', (_e, d) => cb(d)),
+  onAccessPending: (cb) => ipcRenderer.on('access-pending', (_e, d) => cb(d)),
 });

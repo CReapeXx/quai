@@ -1,14 +1,32 @@
 {
   "name": "quai",
   "productName": "Quai",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Interface graphique locale pour Docker",
+  "license": "MIT",
+  "author": "CReapeXx",
+  "homepage": "https://github.com/CReapeXx/quai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CReapeXx/quai.git"
+  },
+  "bugs": {
+    "url": "https://github.com/CReapeXx/quai/issues"
+  },
+  "keywords": [
+    "docker",
+    "docker-compose",
+    "electron",
+    "linux",
+    "gui"
+  ],
   "main": "main.js",
+  "desktopName": "quai.desktop",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "build:deb": "./build-deb.sh"
   },
   "devDependencies": {
     "electron": "^45.5.0"
-  },
-  "desktopName": "quai.desktop"
+  }
 }

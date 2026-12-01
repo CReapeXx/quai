@@ -346,3 +346,65 @@ pre.json { margin: 0; user-select: text; }
 
 .live-tag { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--green); background: var(--ok-soft); padding: 1px 6px; border-radius: 99px; margin-left: 4px; }
 .field .toggle + .toggle { margin-top: 4px; }
+
+/* ================= Colonne principale + bandeau ================= */
+.main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.main-col main { flex: 1; }
+#pendingBar:empty { display: none; }
+.pending { display: flex; align-items: center; gap: 12px; padding: 10px 32px; background: linear-gradient(90deg, var(--accent-soft), transparent); border-bottom: 1px solid var(--border); animation: rise .2s; }
+.pending > .i { width: 22px; height: 22px; color: var(--accent-hover); }
+.pending .sub { display: block; margin-top: 2px; }
+.pending .grow { flex: 1; }
+.pending .icon-btn { color: var(--muted); }
+.pending .icon-btn:hover { background: var(--hover); }
+
+/* ================= Git / GitHub ================= */
+.git-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 18px; overflow: hidden; }
+.git-local { display: flex; align-items: center; gap: 10px; padding: 12px 16px; flex-wrap: wrap; }
+.git-local .grow { flex: 1; }
+.git-subject { font-weight: 600; max-width: 420px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.branch-tag { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--accent-hover); }
+.branch-tag.big { background: var(--accent-soft); padding: 3px 10px; border-radius: 99px; }
+.branch-tag .i { width: 13px; height: 13px; }
+.git-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.git-chip .i { width: 13px; height: 13px; color: var(--accent-hover); }
+.gh-note { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--surface-2); color: var(--muted); }
+.gh-note svg { width: 20px; height: 20px; flex: none; color: var(--text); }
+.gh-note span { flex: 1; }
+.gh-grid { display: grid; grid-template-columns: 1.6fr 1fr 1fr auto; gap: 18px; padding: 14px 16px; border-top: 1px solid var(--border); background: var(--surface-2); align-items: start; }
+.gh-grid .k { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; }
+.gh-grid .k svg { width: 14px; height: 14px; }
+.gh-grid .sub { margin-top: 4px; white-space: normal; }
+.gh-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.gh-actions .btn svg { width: 15px; height: 15px; }
+.push-line { font-size: 15px; font-weight: 700; color: var(--text) !important; }
+.push-line .branch-tag { font-size: 14px; }
+.push-line:hover .mono { text-decoration: underline; }
+a.pill { cursor: pointer; }
+
+/* ================= Accès ================= */
+.access-list { display: flex; flex-direction: column; gap: 8px; }
+.access-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); text-align: left; transition: opacity .15s, border-color .15s; }
+.access-row.locked { opacity: .7; border-style: dashed; }
+.access-row.locked .ctr-ico { background: var(--bad-soft); color: var(--red); }
+.access-main { flex: 1; min-width: 0; }
+.access-main .title { font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.access-main .sub { white-space: normal; margin-top: 3px; }
+.access-seg button { display: inline-flex; align-items: center; gap: 6px; }
+.access-seg button .i { width: 14px; height: 14px; }
+.access-seg button.active.ok { color: var(--green); }
+.access-seg button.active.bad { color: var(--red); }
+
+/* Accueil */
+.login-card.onboard { width: 620px; max-height: calc(100vh - 60px); display: flex; flex-direction: column; }
+.login-card.onboard .access-list { max-height: 46vh; overflow: auto; padding: 2px; margin-bottom: 18px; }
+.login-card.onboard .access-row { background: #1a2636; border-color: #243246; color: #e8eef6; box-shadow: none; }
+.login-card.onboard .access-row .sub { color: #92a3b8; }
+.login-card.onboard .seg { background: #0d141e; border-color: #243246; }
+.login-card.onboard .seg button.active { background: #243246; box-shadow: none; }
+.login-card.onboard .badge.grey { background: rgba(146,163,184,.14); color: #92a3b8; }
+.onboard-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.onboard-actions .sso { width: auto; padding: 0 22px; margin: 0; }
+.onboard-actions .skip { margin: 0; }
+.warn-text { color: var(--amber); display: flex; align-items: center; gap: 5px; }
+.warn-text .i { width: 13px; height: 13px; }

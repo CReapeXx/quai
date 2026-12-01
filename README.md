@@ -1,35 +1,74 @@
-# Quai
+<p align="center"><img src="build/icons/128.png" width="96" alt="Quai"></p>
 
-Interface graphique pour Docker sous Linux, dans l'esprit de Docker Desktop.
-Quai parle directement au moteur Docker local (`/var/run/docker.sock`) : pas de machine virtuelle, pas de compte obligatoire.
+<h1 align="center">Quai</h1>
 
-## Fonctionnalités
+<p align="center">
+  Une interface graphique pour Docker sous Linux, dans l'esprit de Docker Desktop, sans machine virtuelle.<br>
+  <a href="https://github.com/CReapeXx/quai/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/CReapeXx/quai"></a>
+  <a href="LICENSE"><img alt="Licence MIT" src="https://img.shields.io/github/license/CReapeXx/quai"></a>
+</p>
 
-- Conteneurs groupés par projet Docker Compose, statuts identiques à `docker compose ps`
-  (Running, Healthy, Starting, Created, Exited (code), Unhealthy, Down)
-- Détection en temps réel via les événements Docker : tout ce qui est lancé (terminal, IDE, autre projet) apparaît aussitôt
-- Actions Compose : Up, Stop, Restart, Rebuild, Down, avec la sortie en direct
-- Logs par conteneur ou combinés par projet, CPU et mémoire en direct, terminal dans un conteneur
-- Images (téléchargement, lancement), volumes, réseaux, espace disque et nettoyage
-- Notifications quand un conteneur plante, thème clair et sombre, barre système, démarrage automatique
-- Connexion optionnelle : Docker Hub, GitHub (device flow) ou Google (OAuth)
+Quai parle directement au moteur Docker de ta machine (`/var/run/docker.sock`). Tout ce que tu lances, depuis un terminal, ton IDE ou Quai lui-même, apparaît instantanément.
 
 ## Installer
 
+Sur Ubuntu, Debian, Pop!_OS et dérivés (x86_64) :
+
 ```bash
-npm install
-./build-deb.sh
-sudo apt install ./dist/quai_<version>_amd64.deb
+curl -fsSL https://raw.githubusercontent.com/CReapeXx/quai/main/install.sh | bash
 ```
 
+La même commande met Quai à jour. Tu peux aussi télécharger le `.deb` depuis les [releases](https://github.com/CReapeXx/quai/releases/latest) puis lancer `sudo apt install ./quai_amd64.deb`.
+
 Quai s'installe dans `/opt/Quai`, apparaît dans le menu des applications et se lance aussi avec la commande `quai`.
-Désinstaller : `sudo apt remove quai`.
+Pour le désinstaller : `sudo apt remove quai`.
+
+**Prérequis** : Docker (`sudo apt install docker.io docker-compose-v2`) et faire partie du groupe `docker` (`sudo usermod -aG docker $USER`, puis se reconnecter).
+
+## Fonctionnalités
+
+**Conteneurs et projets Compose**
+- Conteneurs regroupés par projet Compose, avec les mêmes statuts que `docker compose ps` : Running, Healthy, Starting, Created, Exited (code), Unhealthy, et Down pour un projet supprimé
+- Détection en temps réel via les événements Docker
+- Up, Stop, Restart, Rebuild et Down sur un projet, avec la sortie de `docker compose` en direct
+- Logs par conteneur ou combinés par projet, CPU et mémoire en direct, terminal dans un conteneur
+- Images (téléchargement, lancement avec ports et variables), volumes, réseaux, espace disque et nettoyage
+
+**Ta machine, tes règles**
+- Au premier lancement, Quai liste ce qui existe déjà et te demande quoi partager
+- Un projet ou un conteneur **verrouillé** est complètement ignoré : pas de liste, pas de logs, pas d'actions, pas de nettoyage
+- Quand un nouveau projet apparaît, un bandeau te propose de le partager ou de le verrouiller
+
+**Git et GitHub**
+- Pour chaque projet : branche, dernier commit, fichiers modifiés, avance et retard sur le distant
+- Avec ton compte GitHub lié : dernier push `(main) b6e73f2`, état de la CI, pull requests ouvertes, lien vers le dépôt
+
+**Bureau**
+- Notifications quand un conteneur plante ou devient « unhealthy »
+- Thème clair et sombre, icône dans la barre système et démarrage automatique (optionnels)
+- Raccourcis : `Ctrl+K` pour chercher, `Ctrl+1…6` pour les pages, `Ctrl+R` pour actualiser
+
+## Comptes (optionnels)
+
+| Compte | Ce qu'il apporte | Configuration |
+|---|---|---|
+| GitHub | Dernier push, CI, pull requests | Aucune : clique sur « Continuer avec GitHub » et entre le code affiché |
+| Docker Hub | Profil | Aucune |
+| Google | Profil | Un ID client OAuth « Application de bureau » à coller dans les Réglages |
+
+Le jeton GitHub est chiffré par le trousseau du système (GNOME Keyring ou KWallet) et effacé à la déconnexion. Quai demande l'accès `repo` pour lire la CI et les pull requests de tes dépôts privés.
 
 ## Développer
 
 ```bash
-npm install
-npm start
+git clone https://github.com/CReapeXx/quai.git && cd quai
+npm ci
+npm start              # lance Quai depuis les sources
+npm run build:deb      # construit dist/quai_<version>_amd64.deb
 ```
 
-L'utilisateur doit pouvoir accéder au socket Docker (être dans le groupe `docker`).
+Pour publier une version : mets à jour `version` dans `package.json` et `CHANGELOG.md`, puis pousse un tag `vX.Y.Z`. GitHub Actions construit le `.deb` et l'ajoute à la release.
+
+## Licence
+
+[MIT](LICENSE)

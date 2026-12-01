@@ -1,13 +1,16 @@
 // Quai — interface graphique locale pour le moteur Docker
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, safeStorage } = require('electron');
 app.commandLine.appendSwitch('class', 'quai');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 
 const SOCKET = process.env.DOCKER_SOCKET || '/var/run/docker.sock';
+// Appli OAuth GitHub publique de Quai (un Client ID n'est pas un secret). Remplaçable dans Réglages.
+const DEFAULT_GITHUB_CLIENT_ID = 'Ov23liI38IFBzHhneTzB';
+const ghClientId = () => loadConfig().githubClientId || DEFAULT_GITHUB_CLIENT_ID;
 let win;
 
 // ---------- Config (identifiants OAuth + profil) ----------
@@ -71,6 +74,133 @@ function cpuPercent(s) {
 
 const enc = encodeURIComponent;
 
+// ================= Jeton GitHub (chiffré par le trousseau du système) =================
+let memToken = null;
+const canEncrypt = () => safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== 'basic_text';
+function storeGithubToken(token) {
+  memToken = token;
+  if (!canEncrypt()) return; // pas de trousseau : le jeton reste en mémoire jusqu'à la fermeture
+  const c = loadConfig();
+  c.githubToken = safeStorage.encryptString(token).toString('base64');
+  saveConfig(c);
+}
+function githubToken() {
+  if (memToken) return memToken;
+  if (process.env.QUAI_SCREENSHOT && process.env.QUAI_TEST_GH_TOKEN) return process.env.QUAI_TEST_GH_TOKEN; // tests uniquement
+  const enc64 = loadConfig().githubToken;
+  if (!enc64 || !canEncrypt()) return null;
+  try { memToken = safeStorage.decryptString(Buffer.from(enc64, 'base64')); } catch { memToken = null; }
+  return memToken;
+}
+
+// ================= Infos Git locales =================
+const git = (dir, ...args) => new Promise((resolve) => {
+  execFile('git', ['-C', dir, ...args], { timeout: 4000 }, (err, out) => resolve(err ? null : out.trim()));
+});
+async function gitInfo(project) {
+  if (accessMap()[`project:${project}`] !== 'allow') throw new Error('Projet verrouillé');
+  const p = (loadConfig().projects || {})[project];
+  if (!p || !fs.existsSync(p.workingDir)) return null;
+  const dir = p.workingDir;
+  const top = await git(dir, 'rev-parse', '--show-toplevel');
+  if (!top) return null;
+  const [branch, last, remote, upstream, counts, dirty] = await Promise.all([
+    git(dir, 'rev-parse', '--abbrev-ref', 'HEAD'),
+    git(dir, 'log', '-1', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct'),
+    git(dir, 'remote', 'get-url', 'origin'),
+    git(dir, 'rev-parse', '--abbrev-ref', '@{u}'),
+    git(dir, 'rev-list', '--left-right', '--count', 'HEAD...@{u}'),
+    git(dir, 'status', '--porcelain'),
+  ]);
+  const [sha, shortSha, subject, author, time] = (last || '').split('\x1f');
+  const [ahead, behind] = (counts || '').split(/\s+/).map(Number);
+  const gh = (remote || '').match(/github\.com[:/]([^/]+)\/(.+?)(?:\.git)?$/);
+  return {
+    root: top, branch, upstream, ahead: ahead || 0, behind: behind || 0, dirty: dirty ? dirty.split('\n').length : 0,
+    commit: sha ? { sha, short: shortSha, subject, author, time: Number(time) } : null,
+    remote, github: gh ? { owner: gh[1], repo: gh[2] } : null,
+  };
+}
+
+// ================= Infos GitHub (si le compte est lié) =================
+const ghCache = new Map();
+async function ghApi(pathname) {
+  const token = githubToken();
+  if (!token) throw new Error('GitHub non connecté');
+  const r = await fetch(`https://api.github.com${pathname}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'Quai', 'X-GitHub-Api-Version': '2022-11-28' } });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`GitHub ${r.status}`);
+  return r.json();
+}
+async function githubInfo(project) {
+  const g = await gitInfo(project);
+  if (!g?.github) return { available: false, reason: 'no-remote' };
+  if (!githubToken()) return { available: false, reason: 'not-connected', repo: g.github };
+  const key = `${g.github.owner}/${g.github.repo}@${g.branch}`;
+  const hit = ghCache.get(key);
+  if (hit && Date.now() - hit.at < 60000) return hit.data;
+  const { owner, repo } = g.github;
+  const base = `/repos/${enc(owner)}/${enc(repo)}`;
+  const info = await ghApi(base).catch(() => null);
+  if (!info) return { available: false, reason: 'no-access', repo: g.github };
+  // Si la branche locale n'existe pas encore sur GitHub, on montre la branche par défaut
+  let pushBranch = g.branch;
+  let branch = await ghApi(`${base}/branches/${enc(g.branch)}`).catch(() => null);
+  if (!branch) { pushBranch = info.default_branch; branch = await ghApi(`${base}/branches/${enc(pushBranch)}`).catch(() => null); }
+  const [runs, pulls] = await Promise.all([
+    ghApi(`${base}/actions/runs?branch=${enc(pushBranch)}&per_page=1`).catch(() => null),
+    ghApi(`${base}/pulls?state=open&per_page=100`).catch(() => null),
+  ]);
+  const run = runs?.workflow_runs?.[0];
+  const data = {
+    available: true,
+    repo: { owner, repo, url: info.html_url, private: info.private, defaultBranch: info.default_branch, pushedAt: info.pushed_at, stars: info.stargazers_count },
+    localBranchPushed: pushBranch === g.branch,
+    lastPush: branch ? { branch: pushBranch, sha: branch.commit.sha, short: branch.commit.sha.slice(0, 7), message: branch.commit.commit.message.split('\n')[0], author: branch.commit.commit.author.name, date: branch.commit.commit.committer.date, url: `${info.html_url}/commit/${branch.commit.sha}` } : null,
+    ci: run ? { name: run.name, status: run.status, conclusion: run.conclusion, url: run.html_url, date: run.updated_at } : null,
+    pulls: pulls ? { count: pulls.length, mine: pulls.filter((x) => x.user?.login === loadConfig().profile?.login).length, url: `${info.html_url}/pulls` } : null,
+  };
+  ghCache.set(key, { at: Date.now(), data });
+  return data;
+}
+
+// ================= Contrôle d'accès =================
+// Chaque projet Compose (ou conteneur isolé) a une décision : 'allow' ou 'lock'.
+// Les éléments verrouillés sont filtrés ici, avant d'arriver dans l'interface : Quai fait comme s'ils n'existaient pas.
+const nameOf = (c) => (c.Names?.[0] || c.Name || '').replace(/^\//, '');
+function accessKey(c) {
+  const L = c.Labels || c.Config?.Labels || {};
+  const p = L['com.docker.compose.project'];
+  return p ? `project:${p}` : `container:${nameOf(c)}`;
+}
+const accessMap = () => loadConfig().access || {};
+const isAllowed = (c, map = accessMap()) => map[accessKey(c)] === 'allow';
+const isLockedLabels = (labels, map = accessMap()) => {
+  const p = labels?.['com.docker.compose.project'];
+  return p ? map[`project:${p}`] !== 'allow' : false;
+};
+async function assertAllowed(id) {
+  const c = await docker('GET', `/containers/${enc(id)}/json`);
+  if (!isAllowed(c)) throw new Error('Ce conteneur est verrouillé : Quai n\'y a pas accès.');
+  return c;
+}
+// Liste tout ce qui existe sur la machine, regroupé, avec la décision actuelle (pour l'écran d'accès)
+async function accessItems() {
+  const list = await docker('GET', '/containers/json?all=1');
+  const map = accessMap();
+  const items = {};
+  for (const c of list) {
+    const key = accessKey(c);
+    const L = c.Labels || {};
+    const it = items[key] ||= { key, kind: key.startsWith('project:') ? 'project' : 'container', name: key.split(':').slice(1).join(':'), containers: [], decision: map[key] || null, workingDir: L['com.docker.compose.project.working_dir'] || null };
+    it.containers.push({ name: nameOf(c), service: L['com.docker.compose.service'] || null, state: c.State, image: c.Image });
+  }
+  for (const [key, decision] of Object.entries(map)) {
+    if (!items[key]) items[key] = { key, kind: key.startsWith('project:') ? 'project' : 'container', name: key.split(':').slice(1).join(':'), containers: [], decision, gone: true };
+  }
+  return Object.values(items).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 // Mémorise les projets Compose vus, pour pouvoir les relancer après un « down »
 function rememberProjects(list) {
   const seen = {};
@@ -99,6 +229,7 @@ const COMPOSE_ACTIONS = {
 function runCompose(project, action) {
   return new Promise((resolve) => {
     const p = (loadConfig().projects || {})[project];
+    if (accessMap()[`project:${project}`] !== 'allow') return resolve({ ok: false, error: 'Projet verrouillé' });
     if (!p || !COMPOSE_ACTIONS[action]) return resolve({ ok: false, error: 'Projet ou action inconnu' });
     if (!fs.existsSync(p.workingDir)) return resolve({ ok: false, error: `Dossier introuvable : ${p.workingDir}` });
     const args = ['compose', '-p', project];
@@ -121,16 +252,39 @@ const handlers = {
   ping: async () => (await dockerRaw('GET', '/_ping')).buf.toString() === 'OK',
   info: () => docker('GET', '/info'),
   version: () => docker('GET', '/version'),
-  df: () => docker('GET', '/system/df'),
+  df: async () => {
+    const map = accessMap();
+    const d = await docker('GET', '/system/df');
+    return { ...d, Containers: (d.Containers || []).filter((c) => isAllowed(c, map)), Volumes: (d.Volumes || []).filter((v) => !isLockedLabels(v.Labels, map)) };
+  },
 
   containers: async () => {
-    const list = await docker('GET', '/containers/json?all=1');
+    const map = accessMap();
+    const list = (await docker('GET', '/containers/json?all=1')).filter((c) => isAllowed(c, map));
     rememberProjects(list);
     return list;
   },
-  projects: () => loadConfig().projects || {},
+  projects: () => {
+    const map = accessMap();
+    return Object.fromEntries(Object.entries(loadConfig().projects || {}).filter(([k]) => map[`project:${k}`] === 'allow'));
+  },
+  accessItems,
+  pendingAccess: async () => (await accessItems()).filter((i) => !i.decision && !i.gone),
+  setAccess: (decisions) => {
+    const c = loadConfig();
+    c.access = { ...(c.access || {}) };
+    for (const [k, v] of Object.entries(decisions)) {
+      if (v === 'allow' || v === 'lock') c.access[k] = v; else delete c.access[k];
+    }
+    c.onboarded = true;
+    saveConfig(c);
+    scheduleTrayUpdate();
+    return c.access;
+  },
+  onboarded: () => !!loadConfig().onboarded,
   forgetProject: (name) => { const c = loadConfig(); delete (c.projects || {})[name]; saveConfig(c); return true; },
   projectLogs: async (project, tail = 300) => {
+    if (accessMap()[`project:${project}`] !== 'allow') throw new Error('Projet verrouillé');
     const f = enc(JSON.stringify({ label: [`com.docker.compose.project=${project}`] }));
     const list = await docker('GET', `/containers/json?all=1&filters=${f}`);
     const lines = [];
@@ -144,25 +298,28 @@ const handlers = {
   },
   statsAll: async (ids) => {
     const out = {};
-    await Promise.all(ids.map(async (id) => {
+    const allowed = new Set((await handlers.containers()).map((c) => c.Id));
+    await Promise.all(ids.filter((id) => allowed.has(id)).map(async (id) => {
       try { out[id] = await handlers.stats(id); } catch { /* conteneur arrêté entre-temps */ }
     }));
     return out;
   },
   imageInspect: (id) => docker('GET', `/images/${enc(id)}/json`),
-  inspect: (id) => docker('GET', `/containers/${enc(id)}/json`),
-  start: (id) => docker('POST', `/containers/${enc(id)}/start`),
-  stop: (id) => docker('POST', `/containers/${enc(id)}/stop`),
-  restart: (id) => docker('POST', `/containers/${enc(id)}/restart`),
-  pause: (id) => docker('POST', `/containers/${enc(id)}/pause`),
-  unpause: (id) => docker('POST', `/containers/${enc(id)}/unpause`),
-  remove: (id) => docker('DELETE', `/containers/${enc(id)}?force=1&v=0`),
+  inspect: (id) => assertAllowed(id),
+  start: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/start`); },
+  stop: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/stop`); },
+  restart: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/restart`); },
+  pause: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/pause`); },
+  unpause: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/unpause`); },
+  remove: async (id) => { await assertAllowed(id); return docker('DELETE', `/containers/${enc(id)}?force=1&v=0`); },
   logs: async (id, tail = 500) => {
+    await assertAllowed(id);
     const r = await dockerRaw('GET', `/containers/${enc(id)}/logs?stdout=1&stderr=1&timestamps=1&tail=${Number(tail)}`);
     if (r.status >= 400) throw new Error(r.buf.toString());
     return demuxLogs(r.buf);
   },
   stats: async (id) => {
+    await assertAllowed(id);
     const s = await docker('GET', `/containers/${enc(id)}/stats?stream=false`);
     const mem = s.memory_stats || {};
     const cache = mem.stats?.inactive_file || mem.stats?.cache || 0;
@@ -188,12 +345,52 @@ const handlers = {
     return c.Id;
   },
 
-  volumes: () => docker('GET', '/volumes'),
-  removeVolume: (name) => docker('DELETE', `/volumes/${enc(name)}`),
-  networks: () => docker('GET', '/networks'),
-  removeNetwork: (id) => docker('DELETE', `/networks/${enc(id)}`),
+  volumes: async () => {
+    const map = accessMap();
+    const v = await docker('GET', '/volumes');
+    return { ...v, Volumes: (v.Volumes || []).filter((x) => !isLockedLabels(x.Labels, map)) };
+  },
+  removeVolume: async (name) => {
+    const v = await docker('GET', `/volumes/${enc(name)}`);
+    if (isLockedLabels(v.Labels)) throw new Error('Volume d\'un projet verrouillé');
+    return docker('DELETE', `/volumes/${enc(name)}`);
+  },
+  networks: async () => { const map = accessMap(); return (await docker('GET', '/networks')).filter((n) => !isLockedLabels(n.Labels, map)); },
+  removeNetwork: async (id) => {
+    const n = await docker('GET', `/networks/${enc(id)}`);
+    if (isLockedLabels(n.Labels)) throw new Error('Réseau d\'un projet verrouillé');
+    return docker('DELETE', `/networks/${enc(id)}`);
+  },
 
   prune: async (what) => {
+    // Conteneurs, volumes et réseaux : on supprime un par un, uniquement ce qui est autorisé
+    if (what === 'containers') {
+      let freed = 0;
+      for (const c of await handlers.containers()) {
+        if (c.State === 'running' || c.State === 'paused' || c.State === 'restarting') continue;
+        await docker('DELETE', `/containers/${c.Id}`); freed += c.SizeRw || 0;
+      }
+      return { SpaceReclaimed: freed };
+    }
+    if (what === 'volumes') {
+      const map = accessMap();
+      const v = await docker('GET', '/volumes?filters=' + enc('{"dangling":["true"]}'));
+      let freed = 0;
+      for (const x of v.Volumes || []) {
+        if (isLockedLabels(x.Labels, map) || x.Labels?.['com.docker.compose.project']) continue; // seulement les anonymes
+        try { await docker('DELETE', `/volumes/${enc(x.Name)}`); } catch { /* en cours d'utilisation */ }
+      }
+      return { SpaceReclaimed: freed };
+    }
+    if (what === 'networks') {
+      const map = accessMap();
+      for (const n of await docker('GET', '/networks')) {
+        if (['bridge', 'host', 'none'].includes(n.Name) || isLockedLabels(n.Labels, map)) continue;
+        if (Object.keys(n.Containers || {}).length) continue;
+        try { await docker('DELETE', `/networks/${n.Id}`); } catch { /* utilisé */ }
+      }
+      return { SpaceReclaimed: 0 };
+    }
     const map = { containers: '/containers/prune', images: '/images/prune?filters=' + enc('{"dangling":["false"]}'), volumes: '/volumes/prune', networks: '/networks/prune', builder: '/build/prune' };
     return docker('POST', map[what]);
   },
@@ -201,7 +398,8 @@ const handlers = {
   openExternal: (url) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
   },
-  openTerminal: (id) => {
+  openTerminal: async (id) => {
+    await assertAllowed(id);
     // Ouvre le terminal du système avec un shell dans le conteneur
     const cmd = `docker exec -it ${id.replace(/[^a-zA-Z0-9_.-]/g, '')} sh -c 'command -v bash >/dev/null && exec bash || exec sh'`;
     const terms = [
@@ -222,7 +420,7 @@ const handlers = {
     return {
       profile: c.profile || null,
       skipped: !!c.skipped,
-      configured: { github: !!c.githubClientId, google: !!(c.googleClientId && c.googleClientSecret) },
+      configured: { github: true, google: !!(c.googleClientId && c.googleClientSecret) },
       githubClientId: c.githubClientId || '', googleClientId: c.googleClientId || '',
       hasGoogleSecret: !!c.googleClientSecret,
     };
@@ -236,7 +434,10 @@ const handlers = {
     return true;
   },
   skipLogin: () => { const c = loadConfig(); c.skipped = true; saveConfig(c); return true; },
-  logout: () => { const c = loadConfig(); delete c.profile; c.skipped = false; saveConfig(c); return true; },
+  logout: () => { const c = loadConfig(); delete c.profile; delete c.githubToken; c.skipped = false; saveConfig(c); memToken = null; ghCache.clear(); return true; },
+  githubStatus: () => ({ connected: !!githubToken(), secure: canEncrypt() }),
+  gitInfo: (project) => gitInfo(project),
+  githubInfo: (project) => githubInfo(project),
 
   // Docker Hub : vérifie les identifiants via le moteur (POST /auth). Le mot de passe n'est jamais stocké.
   loginDockerHub: async ({ username, password }) => {
@@ -251,10 +452,9 @@ const handlers = {
   // GitHub : « device flow » OAuth (il suffit d'un Client ID, pas de secret)
   githubStart: async () => {
     const c = loadConfig();
-    if (!c.githubClientId) throw new Error('Client ID GitHub manquant (Réglages → Comptes)');
     const r = await fetch('https://github.com/login/device/code', {
       method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ client_id: c.githubClientId, scope: 'read:user' }),
+      body: new URLSearchParams({ client_id: ghClientId(), scope: 'read:user repo' }),
     });
     const j = await r.json();
     if (j.error) throw new Error(j.error_description || j.error);
@@ -265,7 +465,7 @@ const handlers = {
     const c = loadConfig();
     const r = await fetch('https://github.com/login/oauth/access_token', {
       method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ client_id: c.githubClientId, device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }),
+      body: new URLSearchParams({ client_id: ghClientId(), device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }),
     });
     const j = await r.json();
     if (j.error === 'authorization_pending' || j.error === 'slow_down') return { pending: true, slowDown: j.error === 'slow_down' };
@@ -274,6 +474,7 @@ const handlers = {
     c.profile = { provider: 'github', name: u.name || u.login, login: u.login, avatar: u.avatar_url };
     c.skipped = false;
     saveConfig(c);
+    storeGithubToken(j.access_token);
     return { pending: false, profile: c.profile };
   },
 
@@ -389,6 +590,12 @@ function watchEvents() {
       for (const l of lines) {
         let ev; try { ev = JSON.parse(l); } catch { continue; }
         if (/^exec_/.test(ev.Action)) continue; // les healthchecks lancent des exec toutes les secondes
+        if (ev.Type === 'container' && !/^(destroy)$/.test(ev.Action)) {
+          const key = accessKey({ Labels: ev.Actor?.Attributes, Name: ev.Actor?.Attributes?.name });
+          const decision = accessMap()[key];
+          if (decision === 'lock') continue; // verrouillé : Quai ne voit rien
+          if (!decision) { sendToUi('access-pending', { key }); continue; }
+        }
         sendToUi('docker-event', { type: ev.Type, action: ev.Action, name: ev.Actor?.Attributes?.name, project: ev.Actor?.Attributes?.['com.docker.compose.project'] });
         scheduleTrayUpdate();
       }
@@ -418,11 +625,11 @@ function scheduleTrayUpdate() { if (!tray) return; clearTimeout(trayTimer); tray
 async function updateTray() {
   if (!tray) return;
   let list = [];
-  try { list = await docker('GET', '/containers/json?all=1'); } catch { /* moteur arrêté */ }
+  try { list = await handlers.containers(); } catch { /* moteur arrêté */ }
   const running = list.filter((c) => c.State === 'running').length;
   const projects = {};
   for (const c of list) { const p = c.Labels?.['com.docker.compose.project']; if (p) (projects[p] ||= []).push(c); }
-  for (const p of Object.keys(loadConfig().projects || {})) projects[p] ||= [];
+  for (const p of Object.keys(handlers.projects())) projects[p] ||= [];
   const items = Object.entries(projects).sort().map(([p, cs]) => {
     const up = cs.filter((c) => c.State === 'running').length;
     return {

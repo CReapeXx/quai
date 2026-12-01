@@ -11,6 +11,7 @@ const S = {
   containers: [], images: [], volumes: [], networks: [], df: null, info: null, version: null, projects: {},
   stats: {}, detail: null, project: null, projectTab: 'services',
   account: null, pulling: null, loaded: false, prev: new Map(),
+  git: {}, gh: {}, gitAt: {}, access: [], pending: [], dismissed: new Set(), github: { connected: false },
 };
 
 // ================= Utilitaires =================
@@ -110,6 +111,9 @@ async function refresh() {
     S.containers = containers; S.images = images; S.volumes = vols.Volumes || []; S.projects = projects;
     if (S.view === 'networks') S.networks = await api('networks');
     if (S.view === 'system' || S.view === 'volumes') S.df = await api('df');
+    if (S.view === 'access') S.access = await api('accessItems');
+    checkPending();
+    loadGitAll();
     setEngine(true);
     notifyChanges();
   } catch (e) {
@@ -120,6 +124,7 @@ async function refresh() {
   $('#countContainers').textContent = `${run}/${S.containers.length}`;
   $('#countImages').textContent = S.images.length;
   $('#countVolumes').textContent = S.volumes.length;
+  api('accessItems').then((a) => { const n = a.filter((i) => i.decision === 'lock').length; $('#countLocked').textContent = n ? `${n}` : ''; if (S.view !== 'access') S.access = a; }).catch(() => {});
   renderProjectNav();
   if (S.view !== 'container' && !(S.view === 'project' && S.projectTab === 'logs')) render();
 }
@@ -175,7 +180,7 @@ function render() {
   if (S.view === 'container') return;
   const main = $('#main');
   const scroll = main.scrollTop;
-  const pages = { containers: pageContainers, images: pageImages, volumes: pageVolumes, networks: pageNetworks, system: pageSystem, project: pageProject };
+  const pages = { containers: pageContainers, images: pageImages, volumes: pageVolumes, networks: pageNetworks, system: pageSystem, project: pageProject, access: pageAccess };
   main.innerHTML = (pages[S.view] || pageContainers)();
   main.scrollTop = scroll;
   if (S.view === 'images') drawPull();
@@ -295,7 +300,7 @@ function pageContainers() {
       <td><div class="name-cell"><span class="chev">${cs.length ? icon('chevron') : '<span style="width:16px"></span>'}</span><div class="ctr-ico proj">${icon('stack')}</div><div style="min-width:0">
         <div class="title link" data-action="open-project" data-project="${esc(p)}">${esc(p)}</div>
         <div class="sub">${all.length ? all.map((c) => `<span class="svc-chip" style="--c:${c.State === 'running' ? 'var(--green)' : cstate(c).cls === 'bad' ? 'var(--red)' : 'var(--dim)'}">${esc(svc(c) || cname(c))}</span>`).join('') : 'docker compose down — aucun conteneur'}</div></div></div></td>
-      <td class="muted">Compose</td><td>${pill(st)}</td><td></td><td></td><td></td>
+      <td>${S.git[p] ? `<span class="git-chip" title="${esc(S.git[p].commit?.subject || '')}">${icon('branch')}${esc(S.git[p].branch)}${S.git[p].commit ? ` · <span class="mono">${esc(S.git[p].commit.short)}</span>` : ''}</span>` : '<span class="muted">Compose</span>'}</td><td>${pill(st)}</td><td></td><td></td><td></td>
       <td>${projectActions(p, all)}</td></tr>`;
     if (open) rows += cs.sort((a, b) => (svc(a) || '').localeCompare(svc(b) || '')).map((c) => containerRow(c, true)).join('');
   }
@@ -321,6 +326,7 @@ function pageProject() {
         ${btn('build', 'hammer', 'Rebuild')}
         ${btn('down', 'down', 'Down', 'danger')}
       </div></div>
+    ${gitCard(p)}
     <div class="tabs">${[['services', 'box', `Services (${cs.length})`], ['logs', 'logs', 'Logs']].map(([k, ic, l]) => `<button data-action="project-tab" data-tab="${k}" class="${S.projectTab === k ? 'active' : ''}">${icon(ic)}${l}</button>`).join('')}</div>`;
   if (S.projectTab === 'logs') {
     return html + `<div class="toolbar"><label class="toggle"><input type="checkbox" id="follow" checked><span class="sw"></span>Suivre</label>
@@ -621,8 +627,11 @@ function renderAccountBtn() {
 }
 async function loadAccount() {
   S.account = await api('getAccount');
+  try { S.github = await api('githubStatus'); } catch { /* ignore */ }
   renderAccountBtn();
-  if (!S.account.profile && !S.account.skipped) showLogin();
+  if (!S.account.profile && !S.account.skipped) return showLogin();
+  await maybeOnboard();
+  S.gh = {}; loadGitAll(true);
 }
 function showLogin() {
   let el = $('.login');
@@ -639,7 +648,7 @@ function showLogin() {
       <input class="input" name="p" type="password" placeholder="Mot de passe ou token d'accès" autocomplete="current-password">
       <button class="sso dh" type="submit">Se connecter</button></form>
     <div class="err-text" id="lgErr"></div>
-    ${!conf.github || !conf.google ? `<div class="note">GitHub et Google demandent une configuration unique : <a id="lgSetup">configurer</a></div>` : ''}
+    ${!conf.google ? `<div class="note">Google demande une configuration unique : <a id="lgSetup">configurer</a></div>` : ''}
     <button class="skip" id="lgSkip">Continuer sans compte →</button>
   </div>`;
   const err = (m) => { $('#lgErr', el).textContent = m; };
@@ -705,12 +714,8 @@ async function openSettings(focus) {
         <label class="toggle"><input type="checkbox" id="sTray" ${S.appSettings?.tray ? 'checked' : ''}><span class="sw"></span>Rester dans la barre système quand je ferme la fenêtre</label></div>
       <div class="field"><label>Notifications</label><label class="toggle"><input type="checkbox" id="sNotif" ${localStorage.getItem('notif') !== 'off' ? 'checked' : ''}><span class="sw"></span>Me prévenir quand un conteneur plante ou devient « unhealthy »</label></div>
       <div class="section-title" style="margin:8px 0 0">Connexion GitHub</div>
-      <div class="help">À faire une seule fois :<ol>
-        <li>Ouvre <a data-ext="https://github.com/settings/applications/new">github.com/settings/applications/new</a></li>
-        <li>Nom : <code>Quai</code> · Homepage URL et Redirect URI : <code>http://localhost</code></li>
-        <li>Coche <b>Enable Device Flow</b>, puis enregistre</li>
-        <li>Copie le <b>Client ID</b> ici (pas besoin de secret)</li></ol></div>
-      <div class="field"><input class="input" id="sGh" placeholder="Client ID GitHub (ex : Ov23li…)" value="${esc(a.githubClientId)}"></div>
+      <div class="help">Quai utilise son appli GitHub officielle : rien à configurer. Pour utiliser ta propre appli OAuth (avec <b>Enable Device Flow</b> coché), colle son Client ID ci-dessous, sinon laisse vide.</div>
+      <div class="field"><input class="input" id="sGh" placeholder="Client ID GitHub personnalisé (optionnel)" value="${esc(a.githubClientId)}"></div>
       <div class="section-title" style="margin:8px 0 0">Connexion Google</div>
       <div class="help">À faire une seule fois :<ol>
         <li>Ouvre <a data-ext="https://console.cloud.google.com/apis/credentials">console.cloud.google.com → Identifiants</a></li>
@@ -755,6 +760,17 @@ document.addEventListener('click', async (e) => {
   if (pnav) return go('project', { project: pnav.dataset.project, projectTab: 'services' });
   const gt = e.target.closest('[data-goto]');
   if (gt) return go(gt.dataset.goto);
+  const acc = e.target.closest('#main [data-access]');
+  if (acc) {
+    const key = acc.closest('.access-row').dataset.key;
+    return setAccess({ [key]: acc.dataset.access }, acc.dataset.access === 'lock' ? 'Verrouillé : Quai ignore cet élément' : 'Partagé avec Quai');
+  }
+  const pend = e.target.closest('[data-pending]');
+  if (pend) {
+    const { key } = pend.dataset;
+    if (pend.dataset.pending === 'later') { S.dismissed.add(key); return checkPending(); }
+    return setAccess({ [key]: pend.dataset.pending }, pend.dataset.pending === 'lock' ? 'Verrouillé' : 'Ajouté à Quai').then(checkPending);
+  }
   const t = e.target.closest('[data-action]');
   if (!t) return;
   const { action, id, name, group, what } = t.dataset;
@@ -775,6 +791,8 @@ document.addEventListener('click', async (e) => {
     case 'copy-logs': navigator.clipboard.writeText($('#logs').innerText); toast('Logs copiés'); break;
     case 'open-port': e.stopPropagation(); api('openExternal', `http://localhost:${t.dataset.port}`); break;
     case 'open-folder': quai.openFolder(t.dataset.dir); break;
+    case 'open-url': e.stopPropagation(); api('openExternal', t.dataset.url); break;
+    case 'github-connect': S.account = await api('getAccount'); showLogin(); break;
     case 'open-project': e.stopPropagation(); go('project', { project: t.dataset.project, projectTab: t.dataset.tab || 'services' }); break;
     case 'project-tab': S.projectTab = t.dataset.tab; clearInterval(projectLogTimer); render(); break;
     case 'compose': e.stopPropagation(); runCompose(t.dataset.project, t.dataset.op); break;
@@ -807,7 +825,7 @@ document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
   if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); refresh(); toast('Actualisé'); }
-  if (mod && /^[1-5]$/.test(e.key)) { e.preventDefault(); go(['containers', 'images', 'volumes', 'networks', 'system'][e.key - 1]); }
+  if (mod && /^[1-6]$/.test(e.key)) { e.preventDefault(); go(['containers', 'images', 'volumes', 'networks', 'system', 'access'][e.key - 1]); }
   if (e.key === 'Escape') { if ($('#modalRoot').innerHTML) $('#modalRoot').innerHTML = ''; else if (S.search) { $('#search').value = ''; S.search = ''; render(); } }
 });
 $('#search').addEventListener('input', (e) => {
@@ -817,6 +835,147 @@ $('#search').addEventListener('input', (e) => {
 $('#btnSettings').onclick = () => openSettings();
 $('#btnAccount').onclick = () => (S.account?.profile ? openSettings() : showLogin());
 $('#btnTheme').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+
+// ================= Git & GitHub =================
+async function loadGitAll(force = false) {
+  for (const p of allProjectNames()) {
+    if (!force && S.gitAt[p] && Date.now() - S.gitAt[p] < 30000) continue;
+    S.gitAt[p] = Date.now();
+    (async () => {
+      try {
+        const g = await api('gitInfo', p);
+        const changed = JSON.stringify(g) !== JSON.stringify(S.git[p]);
+        S.git[p] = g;
+        if (g?.github && S.github.connected && S.view === 'project' && S.project === p) loadGh(p);
+        if (changed && (S.view === 'containers' || (S.view === 'project' && S.projectTab !== 'logs'))) render();
+      } catch { /* projet verrouillé ou dossier absent */ }
+    })();
+  }
+}
+const ghInflight = new Set();
+async function loadGh(p, force = false) {
+  if (ghInflight.has(p) || (!force && S.gh[p] && Date.now() - (S.gh[p].at || 0) < 60000)) return;
+  ghInflight.add(p);
+  try {
+    const gh = await api('githubInfo', p);
+    gh.at = Date.now();
+    S.gh[p] = gh;
+    if (S.view === 'project' && S.project === p && S.projectTab !== 'logs') render();
+  } catch { S.gh[p] = { available: false, reason: 'error', at: Date.now() }; }
+  finally { ghInflight.delete(p); }
+}
+function timeAgoIso(iso) { return ago(Date.parse(iso) / 1000); }
+function ciPill(ci) {
+  if (!ci) return '<span class="muted">Pas de CI</span>';
+  if (ci.status !== 'completed') return `<a class="pill warn" data-action="open-url" data-url="${esc(ci.url)}">CI en cours</a>`;
+  const ok = ci.conclusion === 'success';
+  return `<a class="pill ${ok ? 'ok' : ci.conclusion === 'skipped' || ci.conclusion === 'cancelled' ? 'idle' : 'bad'}" data-action="open-url" data-url="${esc(ci.url)}">CI ${ok ? 'OK' : esc(ci.conclusion || '?')}</a>`;
+}
+function gitCard(p) {
+  const g = S.git[p];
+  if (!g) { loadGitAll(true); return ''; }
+  const gh = S.gh[p];
+  if (g.github && S.github.connected && !gh) setTimeout(() => loadGh(p), 0);
+  const sync = !g.upstream ? '<span class="pill idle">Pas de branche distante</span>'
+    : g.ahead && g.behind ? `<span class="pill warn">${g.ahead} à pousser · ${g.behind} à tirer</span>`
+    : g.ahead ? `<span class="pill warn">${icon('upload')}${g.ahead} commit(s) non poussé(s)</span>`
+    : g.behind ? `<span class="pill warn">${g.behind} commit(s) à tirer</span>`
+    : '<span class="pill ok">À jour avec le distant</span>';
+  let ghPart;
+  if (!g.github) ghPart = '<div class="gh-note">Pas de dépôt GitHub (remote <code>origin</code>) pour ce projet.</div>';
+  else if (!S.github.connected) {
+    ghPart = `<div class="gh-note">${BRANDS.github}<span>Lie ton compte GitHub pour voir le <b>dernier push</b>, l'état de la <b>CI</b> et les <b>pull requests</b> de <b>${esc(g.github.owner)}/${esc(g.github.repo)}</b>.</span><button class="btn" data-action="github-connect">Connecter GitHub</button></div>`;
+  } else if (!gh) ghPart = '<div class="gh-note muted">Chargement des infos GitHub…</div>';
+  else if (!gh.available && gh.reason === 'error') ghPart = '<div class="gh-note">Impossible de joindre GitHub pour le moment.</div>';
+  else if (!gh.available) ghPart = `<div class="gh-note">Ton compte GitHub n'a pas accès à <b>${esc(g.github.owner)}/${esc(g.github.repo)}</b>.</div>`;
+  else {
+    const lp = gh.lastPush;
+    ghPart = `<div class="gh-grid">
+      <div><div class="k">${BRANDS.github}Dernier push</div>${lp ? `<a class="push-line" data-action="open-url" data-url="${esc(lp.url)}"><span class="branch-tag">(${esc(lp.branch)})</span> <span class="mono">${esc(lp.short)}</span></a><div class="sub">${esc(lp.message)} · ${esc(lp.author)} · ${timeAgoIso(lp.date)}</div>${gh.localBranchPushed ? '' : `<div class="sub warn-text">${icon('upload')}<b>${esc(g.branch)}</b> n'a jamais été poussée</div>`}` : '<span class="muted">—</span>'}</div>
+      <div><div class="k">${icon('check')}Intégration continue</div>${ciPill(gh.ci)}${gh.ci ? `<div class="sub">${esc(gh.ci.name)} · ${timeAgoIso(gh.ci.date)}</div>` : ''}</div>
+      <div><div class="k">${icon('pr')}Pull requests</div>${gh.pulls ? `<a data-action="open-url" data-url="${esc(gh.pulls.url)}"><b>${gh.pulls.count}</b> ouverte(s)</a>${gh.pulls.mine ? `<div class="sub">dont ${gh.pulls.mine} à toi</div>` : ''}` : '<span class="muted">—</span>'}</div>
+      <div class="gh-actions"><button class="btn" data-action="open-url" data-url="${esc(gh.repo.url)}">${BRANDS.github}Ouvrir sur GitHub</button><span class="sub">${gh.repo.private ? 'Privé' : 'Public'}</span></div>
+    </div>`;
+  }
+  return `<div class="git-card">
+    <div class="git-local">
+      <span class="branch-tag big">${icon('branch')}${esc(g.branch)}</span>
+      ${g.commit ? `<span class="mono">${esc(g.commit.short)}</span><span class="git-subject">${esc(g.commit.subject)}</span><span class="sub">${esc(g.commit.author)} · ${ago(g.commit.time)}</span>` : ''}
+      <span class="grow"></span>${g.dirty ? `<span class="pill warn">${g.dirty} fichier(s) modifié(s)</span>` : ''}${sync}
+    </div>${ghPart}</div>`;
+}
+
+// ================= Accès : partager ou verrouiller =================
+function accessRow(it, decision) {
+  const ic = it.kind === 'project' ? 'stack' : 'box';
+  const sub = it.gone ? 'N\'existe plus sur la machine' : it.kind === 'project'
+    ? it.containers.map((c) => `<span class="svc-chip" style="--c:${c.state === 'running' ? 'var(--green)' : 'var(--dim)'}">${esc(c.service || c.name)}</span>`).join('')
+    : esc(it.containers[0]?.image || '');
+  return `<div class="access-row ${decision === 'lock' ? 'locked' : ''}" data-key="${esc(it.key)}">
+    <div class="ctr-ico ${it.kind === 'project' ? 'proj' : ''}">${icon(decision === 'lock' ? 'lock' : ic)}</div>
+    <div class="access-main"><div class="title">${esc(it.name)} <span class="badge grey">${it.kind === 'project' ? 'Projet Compose' : 'Conteneur'}</span></div><div class="sub">${sub}</div>${it.workingDir ? `<div class="sub mono">${esc(it.workingDir)}</div>` : ''}</div>
+    <div class="seg access-seg"><button data-access="allow" class="${decision === 'allow' ? 'active ok' : ''}">${icon('unlock')}Partager</button><button data-access="lock" class="${decision === 'lock' ? 'active bad' : ''}">${icon('lock')}Verrouiller</button></div>
+  </div>`;
+}
+function pageAccess() {
+  const items = S.access;
+  const shared = items.filter((i) => i.decision === 'allow').length, locked = items.filter((i) => i.decision === 'lock').length;
+  let html = head('Accès', 'Choisis ce que Quai a le droit de voir. Un élément verrouillé est complètement ignoré : pas de liste, pas de logs, pas d\'actions.')
+    + `<div class="cards"><div class="card"><div class="k">${icon('unlock')}Partagés</div><div class="v">${shared}</div></div>
+      <div class="card"><div class="k">${icon('lock')}Verrouillés</div><div class="v">${locked}</div></div>
+      <div class="card"><div class="k">${icon('alert')}En attente</div><div class="v">${items.filter((i) => !i.decision && !i.gone).length}</div></div></div>`;
+  if (!items.length) return html + empty('shield', 'Rien à partager', 'Aucun conteneur sur cette machine pour l\'instant.');
+  return html + `<div class="access-list">${items.filter((i) => matches(i.name)).map((it) => accessRow(it, it.decision)).join('')}</div>`;
+}
+async function setAccess(decisions, msg) {
+  await api('setAccess', decisions);
+  S.access = await api('accessItems');
+  if (msg) toast(msg);
+  await refresh();
+  render();
+}
+
+// Écran d'accueil : Quai a trouvé des conteneurs, on demande avant de les intégrer
+async function maybeOnboard() {
+  if (await api('onboarded')) return;
+  const items = (await api('accessItems')).filter((i) => !i.gone);
+  if (!items.length) { await api('setAccess', {}); return; }
+  const choice = Object.fromEntries(items.map((i) => [i.key, 'allow']));
+  const el = document.createElement('div'); el.className = 'login';
+  const draw = () => {
+    el.innerHTML = `<div class="login-card onboard">
+      ${LOGO_IMG('logo-big')}
+      <h1>Quai a trouvé ${items.length} élément(s) Docker</h1>
+      <p class="lead">Choisis ce que Quai peut voir et piloter sur cette machine.<br>Ce que tu <b>verrouilles</b> reste invisible pour Quai. Tu pourras changer ça dans <b>Accès</b>.</p>
+      <div class="access-list compact">${items.map((it) => accessRow(it, choice[it.key])).join('')}</div>
+      <div class="onboard-actions"><button class="skip" id="obAll">Tout partager</button><button class="sso dh" id="obGo">Continuer · ${Object.values(choice).filter((v) => v === 'allow').length} partagé(s)</button></div>
+    </div>`;
+    el.querySelectorAll('[data-access]').forEach((b) => b.addEventListener('click', () => { choice[b.closest('.access-row').dataset.key] = b.dataset.access; draw(); }));
+    $('#obAll', el).onclick = () => { items.forEach((i) => { choice[i.key] = 'allow'; }); draw(); };
+    $('#obGo', el).onclick = async () => { await api('setAccess', choice); el.remove(); toast('Accès enregistrés'); await refresh(); };
+  };
+  draw();
+  document.body.appendChild(el);
+}
+
+// Bandeau quand un nouveau projet ou conteneur apparaît
+let pendingTimer = null;
+function checkPending() {
+  clearTimeout(pendingTimer);
+  pendingTimer = setTimeout(async () => {
+    if (document.querySelector('.login')) return;
+    try { S.pending = (await api('pendingAccess')).filter((i) => !S.dismissed.has(i.key)); } catch { return; }
+    const bar = $('#pendingBar');
+    if (!S.pending.length) { bar.innerHTML = ''; return; }
+    const it = S.pending[0];
+    bar.innerHTML = `<div class="pending">${icon('shield')}<div><b>Nouveau ${it.kind === 'project' ? 'projet' : 'conteneur'} détecté : ${esc(it.name)}</b>
+      <span class="sub">${it.kind === 'project' ? esc(it.containers.map((c) => c.service || c.name).join(', ')) : esc(it.containers[0]?.image || '')}${S.pending.length > 1 ? ` · +${S.pending.length - 1} autre(s)` : ''}</span></div>
+      <span class="grow"></span><button class="btn green" data-pending="allow" data-key="${esc(it.key)}">${icon('unlock')}Partager avec Quai</button>
+      <button class="btn danger" data-pending="lock" data-key="${esc(it.key)}">${icon('lock')}Verrouiller</button>
+      <button class="icon-btn" data-pending="later" data-key="${esc(it.key)}" title="Plus tard">${icon('x')}</button></div>`;
+  }, 300);
+}
+quai.onAccessPending(() => checkPending());
 
 // ================= Temps réel =================
 // Chaque événement Docker (create, start, die, destroy, health_status…) rafraîchit l'affichage tout de suite,
