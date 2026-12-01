@@ -8,7 +8,8 @@ const pkg = require('../package.json');
 
 test('la version du package a une entrée dans le CHANGELOG', () => {
   const log = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
-  assert.match(log, new RegExp(`^## ${pkg.version.replace(/\./g, '\\.')}$`, 'm'));
+  const escaped = pkg.version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  assert.match(log, new RegExp(`^## ${escaped}$`, 'm'));
 });
 
 test('build-deb.sh embarque tout ce que main.js charge', () => {

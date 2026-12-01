@@ -570,7 +570,6 @@ const handlers = {
 
   // GitHub : « device flow » OAuth (il suffit d'un Client ID, pas de secret)
   githubStart: async () => {
-    const c = loadConfig();
     const r = await fetch('https://github.com/login/device/code', {
       method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: ghClientId(), scope: 'read:user repo' }),
