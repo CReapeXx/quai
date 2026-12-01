@@ -24,7 +24,7 @@ jobs:
       - name: Tests
         run: npm test
       - name: Scripts shell
-        run: bash -n build-deb.sh && bash -n install.sh
+        run: for f in build-deb.sh install.sh scripts/*.sh; do bash -n "$f"; done
       - name: Pas de secret ni de donnée perso dans le code
         run: |
           ! git grep -nE '(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)' -- . ':!*.md' ':!.github/workflows/*' ':!test/*'

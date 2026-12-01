@@ -1,6 +1,14 @@
 // Quai — interface graphique locale pour le moteur Docker
 const { app, BrowserWindow, ipcMain, shell, safeStorage, session, powerMonitor, dialog } = require('electron');
 app.commandLine.appendSwitch('class', 'quai');
+// Version installée : refuser les options qui permettent de prendre le contrôle de l'app (débogage à distance)
+if (app.isPackaged) {
+  const forbidden = ['remote-debugging-port', 'remote-debugging-pipe', 'remote-debugging-address', 'remote-allow-origins', 'inspect', 'inspect-brk', 'js-flags'];
+  if (forbidden.some((sw) => app.commandLine.hasSwitch(sw)) || process.argv.some((a) => /^--(remote-debugging|inspect)/.test(a))) {
+    process.stderr.write('Quai : option de débogage refusée dans la version installée.\n');
+    app.exit(1);
+  }
+}
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
@@ -11,6 +19,8 @@ const { createSecurity, assertId, assertProject, assertImage, safeExternalUrl } 
 const { createUpdater } = require('./lib/updater');
 
 const SOCKET = process.env.DOCKER_SOCKET || '/var/run/docker.sock';
+// Crochets de test (captures, jeton GitHub de test) : jamais actifs dans la version installée
+const TEST_MODE = !app.isPackaged && !!process.env.QUAI_SCREENSHOT;
 // Appli OAuth GitHub publique de Quai (un Client ID n'est pas un secret). Remplaçable dans Réglages.
 const DEFAULT_GITHUB_CLIENT_ID = 'Ov23liI38IFBzHhneTzB';
 const ghClientId = () => loadConfig().githubClientId || DEFAULT_GITHUB_CLIENT_ID;
@@ -105,7 +115,7 @@ function storeGithubToken(token) {
 }
 function githubToken() {
   if (memToken) return memToken;
-  if (process.env.QUAI_SCREENSHOT && process.env.QUAI_TEST_GH_TOKEN) return process.env.QUAI_TEST_GH_TOKEN; // tests uniquement
+  if (TEST_MODE && process.env.QUAI_TEST_GH_TOKEN) return process.env.QUAI_TEST_GH_TOKEN; // tests uniquement
   const enc64 = loadConfig().githubToken;
   if (!enc64 || !canEncrypt()) return null;
   try { memToken = safeStorage.decryptString(Buffer.from(enc64, 'base64')); } catch { memToken = null; }
@@ -181,6 +191,26 @@ async function githubInfo(project) {
   };
   ghCache.set(key, { at: Date.now(), data });
   return data;
+}
+
+// ================= Bilan de sécurité =================
+async function securityReport() {
+  const st = security.status();
+  let rootless = false, groups = '';
+  try { rootless = ((await docker('GET', '/info')).SecurityOptions || []).some((o) => /rootless/.test(o)); } catch { /* moteur arrêté */ }
+  groups = await new Promise((r) => execFile('id', ['-nG'], (e, out) => r(e ? '' : out)));
+  let perms = null;
+  try { perms = (fs.statSync(configPath()).mode & 0o777).toString(8); } catch { /* pas de config */ }
+  const signedUpdates = fs.existsSync(path.join(__dirname, 'build', 'release-signing.pub'));
+  return [
+    { id: 'lock', ok: st.enabled, label: 'Verrou par code', detail: st.enabled ? `Activé, verrouillage auto ${st.idleMinutes ? `après ${st.idleMinutes} min` : 'désactivé'}` : 'Pas de code : quelqu\'un sur ta session peut utiliser Quai.' },
+    { id: 'idle', ok: !st.enabled || st.idleMinutes > 0, label: 'Verrouillage automatique', detail: st.enabled && !st.idleMinutes ? 'Désactivé : Quai reste ouvert tant que tu ne le verrouilles pas.' : 'À la veille, au verrouillage de l\'écran et après inactivité.' },
+    { id: 'updates', ok: signedUpdates, label: 'Mises à jour signées', detail: signedUpdates ? 'Chaque mise à jour doit être signée par la clé des releases (Ed25519) et correspondre à sa somme SHA-256.' : 'Seule la somme SHA-256 est vérifiée (pas de clé de signature dans cette version).' },
+    { id: 'token', ok: canEncrypt() || !loadConfig().profile, label: 'Jeton GitHub chiffré', detail: canEncrypt() ? 'Chiffré par le trousseau du système.' : 'Pas de trousseau disponible : le jeton reste en mémoire seulement.' },
+    { id: 'config', ok: !perms || perms === '600', label: 'Config privée', detail: perms ? `Fichier en ${perms}` : 'Pas encore de config' },
+    { id: 'packaged', ok: app.isPackaged, label: 'Binaire verrouillé', detail: app.isPackaged ? 'Code en archive, mode Node, NODE_OPTIONS, --inspect et débogage à distance bloqués.' : 'Lancé depuis les sources (mode développeur).' },
+    { id: 'docker', ok: rootless, warn: !rootless, label: rootless ? 'Docker sans root (rootless)' : 'Groupe « docker » = accès root', detail: rootless ? 'Le moteur tourne sans droits root : un conteneur ne peut pas prendre la main sur la machine.' : (/\bdocker\b/.test(groups) ? 'Ton utilisateur est dans le groupe docker : tout programme lancé par ta session peut piloter Docker et donc devenir root. Le verrou de Quai ne protège pas contre ça. Solution : Docker rootless.' : 'Accès à Docker via un autre mécanisme.') },
+  ];
 }
 
 // ================= Journal des actions =================
@@ -350,6 +380,7 @@ const handlers = {
   lockRemove: (current) => security.removeCode(current),
   lockIdle: (minutes) => security.setIdle(minutes),
   // ---------- Version et mises à jour ----------
+  securityReport: () => securityReport(),
   appVersion: () => ({ version: app.getVersion(), packaged: app.isPackaged, electron: process.versions.electron }),
   whatsNew: () => whatsNew(),
   markSeen: () => { const c = loadConfig(); c.lastSeenVersion = app.getVersion(); saveConfig(c); return true; },
@@ -814,7 +845,7 @@ function createWindow(hidden = false) {
     if (!app.isQuitting && appSettings().tray && tray) { e.preventDefault(); win.hide(); }
   });
   // Mode test : capture d'écran puis fermeture (QUAI_SCREENSHOT=/chemin.png)
-  if (process.env.QUAI_SCREENSHOT) {
+  if (TEST_MODE) {
     win.webContents.once('did-finish-load', () => setTimeout(async () => {
       if (process.env.QUAI_EVAL) await win.webContents.executeJavaScript(process.env.QUAI_EVAL).catch(() => {});
       setTimeout(async () => {
@@ -829,7 +860,7 @@ function createWindow(hidden = false) {
 
 app.setName('Quai');
 // Une seule instance : relancer Quai ramène la fenêtre existante
-if (!process.env.QUAI_SCREENSHOT && !app.requestSingleInstanceLock()) {
+if (!TEST_MODE && !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', showWindow);

@@ -6,6 +6,12 @@ set -euo pipefail
 REPO="CReapeXx/quai"
 BASE="https://github.com/${REPO}/releases/latest/download"
 
+# Clé publique de signature des releases (Ed25519). Remplie par scripts/new-signing-key.sh.
+# Si elle est présente, la liste SHA256SUMS doit être signée par la clé privée correspondante.
+QUAI_PUBKEY="$(cat <<'PUBKEY'
+PUBKEY
+)"
+
 if [ "$(uname -m)" != "x86_64" ]; then
   echo "Quai n'est disponible que pour x86_64 pour l'instant." >&2; exit 1
 fi
@@ -19,6 +25,17 @@ echo "⬇  Téléchargement de Quai…"
 curl -fL --progress-bar -o "$TMP/quai_amd64.deb" "$BASE/quai_amd64.deb"
 curl -fsSL -o "$TMP/SHA256SUMS" "$BASE/SHA256SUMS"
 chmod 644 "$TMP/quai_amd64.deb"
+
+# Vérifie la signature de la liste des sommes (si une clé est intégrée à ce script)
+if [ -n "$QUAI_PUBKEY" ]; then
+  command -v openssl >/dev/null 2>&1 || { echo "❌ openssl est requis pour vérifier la signature (sudo apt install openssl)." >&2; exit 1; }
+  curl -fsSL -o "$TMP/SHA256SUMS.sig" "$BASE/SHA256SUMS.sig" || { echo "❌ Release non signée : installation annulée." >&2; exit 1; }
+  printf '%s\n' "$QUAI_PUBKEY" > "$TMP/release.pub"
+  if ! openssl pkeyutl -verify -pubin -inkey "$TMP/release.pub" -rawin -in "$TMP/SHA256SUMS" -sigfile "$TMP/SHA256SUMS.sig" >/dev/null 2>&1; then
+    echo "❌ Signature de la release invalide : installation annulée." >&2; exit 1
+  fi
+  echo "   Signature de la release vérifiée ✓"
+fi
 
 # Vérifie que le paquet est bien celui publié par la CI du dépôt
 echo "🔒 Vérification de l'intégrité…"

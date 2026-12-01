@@ -20,7 +20,9 @@ Sur Ubuntu, Debian, Pop!_OS et dérivés (x86_64) :
 curl -fsSL https://raw.githubusercontent.com/CReapeXx/quai/main/install.sh | bash
 ```
 
-Le script vérifie la somme SHA-256 du paquet avant de l'installer. Une fois installé, Quai se met à jour tout seul depuis l'app. Tu peux aussi télécharger le `.deb` depuis les [releases](https://github.com/CReapeXx/quai/releases/latest) puis lancer `sudo apt install ./quai_amd64.deb`.
+Le script vérifie la signature de la release et la somme SHA-256 du paquet avant de l'installer. Une fois installé, Quai se met à jour tout seul depuis l'app. Tu peux aussi télécharger le `.deb` depuis les [releases](https://github.com/CReapeXx/quai/releases/latest) puis lancer `sudo apt install ./quai_amd64.deb`.
+
+Pour vérifier un `.deb` à la main : `gh attestation verify quai_amd64.deb -R CReapeXx/quai`.
 
 Quai s'installe dans `/opt/Quai`, apparaît dans le menu des applications et se lance aussi avec la commande `quai`.
 Pour le désinstaller : `sudo apt remove quai`.

@@ -19,16 +19,21 @@ cp -a node_modules/electron/dist/. "$STAGE/opt/Quai/"
 mv "$STAGE/opt/Quai/electron" "$STAGE/opt/Quai/quai"
 rm -f "$STAGE/opt/Quai/resources/default_app.asar"
 
-# Code de l'application
-APP="$STAGE/opt/Quai/resources/app"
+# Code de l'application, empaqueté en archive app.asar (rien de modifiable à côté)
+APP="$(mktemp -d)"
+trap 'rm -rf "$APP"' EXIT
 mkdir -p "$APP/build"
 cp -a main.js preload.js lib renderer CHANGELOG.md "$APP/"
 cp -a build/icons "$APP/build/"
+[ -f build/release-signing.pub ] && cp build/release-signing.pub "$APP/build/"
 node -e "
   const p = require('./package.json');
   const out = { name: p.name, productName: p.productName, version: p.version, description: p.description, main: p.main, desktopName: p.desktopName };
   require('fs').writeFileSync('$APP/package.json', JSON.stringify(out, null, 2));
 "
+./node_modules/.bin/asar pack "$APP" "$STAGE/opt/Quai/resources/app.asar"
+# Fuses Electron : pas de ELECTRON_RUN_AS_NODE, pas de NODE_OPTIONS, pas de --inspect, uniquement app.asar
+node build/fuses.js "$STAGE/opt/Quai/quai"
 
 # Raccourci, icônes, commande « quai »
 ln -s /opt/Quai/quai "$STAGE/usr/bin/quai"

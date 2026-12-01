@@ -456,3 +456,16 @@ select.input { padding-right: 8px; }
 .empty.small { padding: 22px; display: flex; align-items: center; justify-content: center; gap: 10px; }
 .empty.small .i { width: 20px; height: 20px; margin: 0; }
 #btnLock.lock-off { opacity: .75; }
+
+/* ================= Bilan de sécurité ================= */
+.sec-report { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.sec-score { padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface-2); color: var(--muted); }
+.sec-score b { color: var(--text); font-size: 15px; }
+.sec-item { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.sec-item:last-child { border-bottom: 0; }
+.sec-item > div { flex: 1; min-width: 0; }
+.sec-item .sub { white-space: normal; margin-top: 2px; }
+.sec-ico { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; flex: none; }
+.sec-item.ok .sec-ico { background: var(--ok-soft); color: var(--green); }
+.sec-item.warn .sec-ico { background: var(--warn-soft); color: var(--amber); }
+.sec-item.bad .sec-ico { background: var(--bad-soft); color: var(--red); }

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0
+
+- **Mises à jour signées** : chaque release est signée (Ed25519) par une clé gardée dans les secrets GitHub.
+  Quai et `install.sh` contiennent la clé publique et refusent un paquet non signé ou modifié,
+  même si le compte GitHub était compromis.
+- **Attestation de provenance** : chaque `.deb` est attesté par GitHub Actions (`gh attestation verify`).
+- **Binaire verrouillé** : code empaqueté dans `app.asar` ; mode Node, `NODE_OPTIONS`, `--inspect`
+  et débogage à distance bloqués (fuses Electron) ; crochets de test désactivés dans la version installée.
+- **Bilan de sécurité** dans la page Système : ce qui est protégé, ce qui ne l'est pas, et quoi faire.
+- Tests automatiques de la signature des releases.
+
 ## 1.4.1
 
 - **Cadenas toujours visible** en haut : sans code, il propose d'en créer un ; avec un code, il verrouille Quai (`Ctrl+L`).

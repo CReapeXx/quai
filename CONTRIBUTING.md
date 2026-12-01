@@ -41,6 +41,9 @@ Pour une première contribution, la CI ne démarre qu'après l'accord du mainten
 
 ## Publier une version (mainteneur)
 
+Une seule fois : `./scripts/new-signing-key.sh` crée la clé de signature des releases (clé privée dans les
+secrets GitHub, clé publique dans `build/release-signing.pub` et `install.sh`). Commit ces deux fichiers.
+
 1. Mets à jour `version` dans `package.json` et ajoute une section dans `CHANGELOG.md`.
 2. Commit, puis `git tag -a vX.Y.Z -m "Quai X.Y.Z" && git push origin main vX.Y.Z`.
-3. La CI construit le `.deb`, publie `SHA256SUMS` et crée la release. Les utilisateurs reçoivent la mise à jour dans l'app.
+3. La CI construit le `.deb`, publie `SHA256SUMS` et sa signature `SHA256SUMS.sig`, ajoute l'attestation de provenance et crée la release. Les utilisateurs reçoivent la mise à jour dans l'app.

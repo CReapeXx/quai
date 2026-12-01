@@ -114,6 +114,7 @@ async function refresh() {
     if (S.view === 'system' || S.view === 'volumes') S.df = await api('df');
     if (S.view === 'access') S.access = await api('accessItems');
     if (S.view === 'system' || S.view === 'project') await loadJournal();
+    if (S.view === 'system') S.secReport = await api('securityReport').catch(() => null);
     checkPending();
     loadGitAll();
     setEngine(true);
@@ -464,6 +465,14 @@ function journalHtml(entries, { compact = false } = {}) {
       <span class="j-dot ${bad ? 'bad' : ''}"></span><span class="j-text"><b>${esc(label)}</b>${e.target ? ` · <span class="mono">${esc(e.target)}</span>` : ''}${e.exitCode != null && e.action === 'event-die' ? ` <span class="muted">(code ${e.exitCode})</span>` : ''}</span>${src}</div>`;
   }).join('')}</div>`;
 }
+function securityReportHtml() {
+  const r = S.secReport;
+  if (!r) return '<div class="empty small">Analyse…</div>';
+  const score = r.filter((x) => x.ok).length;
+  return `<div class="sec-report"><div class="sec-score"><b>${score}/${r.length}</b> points au vert</div>${r.map((x) => `<div class="sec-item ${x.ok ? 'ok' : x.warn ? 'bad' : 'warn'}">
+    <span class="sec-ico">${icon(x.ok ? 'check' : 'alert')}</span><div><div class="title">${esc(x.label)}</div><div class="sub">${esc(x.detail)}</div></div>
+    ${x.id === 'lock' && !x.ok ? `<button class="btn" data-action="lock-setup">${icon('lock')}Créer un code</button>` : ''}</div>`).join('')}</div>`;
+}
 async function loadJournal() { try { S.journal = await api('journal'); } catch { S.journal = []; } }
 quai.onJournal(() => { if (S.view === 'system' || S.view === 'project') loadJournal().then(() => { if (S.view === 'system' || (S.view === 'project' && S.projectTab !== 'logs')) render(); }); });
 
@@ -488,6 +497,8 @@ function pageSystem() {
     </div>
     <div class="section-title">Espace disque · ${bytes(total)}</div>
     <div class="cards">${card('Images', 'layers', imgSize, 'images')}${card('Conteneurs', 'box', ctrSize, 'containers')}${card('Volumes', 'disk', volSize, 'volumes')}${card('Cache de build', 'hammer', cache, 'builder')}</div>
+    <div class="section-title">${icon('shield')} Bilan de sécurité</div>
+    ${securityReportHtml()}
     <div class="section-title j-head">${icon('history')} Historique des actions <button class="btn" data-action="clear-journal">Vider</button></div>
     <p class="muted" style="margin:-4px 0 10px">Ce que Quai a fait, et ce qui a été fait <b>hors de Quai</b> (terminal, IDE…) pendant qu'il tournait.</p>
     ${journalHtml(S.journal)}`;
@@ -828,6 +839,7 @@ document.addEventListener('click', async (e) => {
     case 'open-port': e.stopPropagation(); api('openExternal', `http://localhost:${t.dataset.port}`); break;
     case 'open-folder': quai.openFolder(t.dataset.dir); break;
     case 'open-url': e.stopPropagation(); api('openExternal', t.dataset.url); break;
+    case 'lock-setup': lockOrSetup(); break;
     case 'add-project': {
       try { const r = await api('addProject'); if (r) { toast(`Projet ${r.name} ajouté`); await refresh(); go('project', { project: r.name, projectTab: 'services' }); } }
       catch (x) { toast(x.message, true); }
@@ -1071,6 +1083,7 @@ function showUpdate() {
     <div class="body">
       <div class="upd-versions"><span class="ver big">v${esc(u.current)}</span>${icon('chevron')}<span class="ver big new">v${esc(u.version)}</span></div>
       <div class="notes">${mdLite(u.notes) || '<p class="muted">Pas de notes.</p>'}</div>
+      ${u.signingRequired ? `<div class="sub">${icon('shield')} ${u.signed ? 'Release signée : la signature sera vérifiée avant l\'installation.' : 'Release non signée : installation refusée.'}</div>` : ''}
       <div id="updState"></div>
     </div>
     <footer><button class="btn left-btn" id="updSkip">Ignorer cette version</button><button class="btn" data-close>Plus tard</button>
@@ -1094,7 +1107,8 @@ quai.onUpdateProgress((p) => {
   const fill = $('#updFill'), text = $('#updText');
   if (!fill) return;
   if (p.phase === 'download' && p.size) { fill.style.width = `${Math.round((p.got / p.size) * 90)}%`; text.textContent = `Téléchargement… ${bytes(p.got)} / ${bytes(p.size)}`; }
-  if (p.phase === 'install') { fill.style.width = '95%'; text.textContent = 'Somme de contrôle vérifiée ✓ — autorise l\'installation dans la fenêtre du système…'; }
+  if (p.phase === 'verified') { text.textContent = 'Signature de la release vérifiée ✓ — téléchargement…'; }
+  if (p.phase === 'install') { fill.style.width = '95%'; text.textContent = 'Intégrité vérifiée ✓ — autorise l\'installation dans la fenêtre du système…'; }
 });
 
 // ================= Verrou par code =================
