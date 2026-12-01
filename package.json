@@ -24,7 +24,7 @@
   "desktopName": "quai.desktop",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.js",
     "build:deb": "./build-deb.sh"
   },
   "devDependencies": {
