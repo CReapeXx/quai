@@ -5,6 +5,8 @@
 <p align="center">
   Une interface graphique pour Docker sous Linux, dans l'esprit de Docker Desktop, sans machine virtuelle.<br>
   <a href="https://github.com/CReapeXx/quai/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/CReapeXx/quai"></a>
+  <a href="https://github.com/CReapeXx/quai/actions/workflows/check.yml"><img alt="Check" src="https://github.com/CReapeXx/quai/actions/workflows/check.yml/badge.svg"></a>
+  <a href="https://github.com/CReapeXx/quai/actions/workflows/codeql.yml"><img alt="CodeQL" src="https://github.com/CReapeXx/quai/actions/workflows/codeql.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="Licence MIT" src="https://img.shields.io/github/license/CReapeXx/quai"></a>
 </p>
 
@@ -18,7 +20,7 @@ Sur Ubuntu, Debian, Pop!_OS et dérivés (x86_64) :
 curl -fsSL https://raw.githubusercontent.com/CReapeXx/quai/main/install.sh | bash
 ```
 
-La même commande met Quai à jour. Tu peux aussi télécharger le `.deb` depuis les [releases](https://github.com/CReapeXx/quai/releases/latest) puis lancer `sudo apt install ./quai_amd64.deb`.
+Le script vérifie la somme SHA-256 du paquet avant de l'installer. Une fois installé, Quai se met à jour tout seul depuis l'app. Tu peux aussi télécharger le `.deb` depuis les [releases](https://github.com/CReapeXx/quai/releases/latest) puis lancer `sudo apt install ./quai_amd64.deb`.
 
 Quai s'installe dans `/opt/Quai`, apparaît dans le menu des applications et se lance aussi avec la commande `quai`.
 Pour le désinstaller : `sudo apt remove quai`.
@@ -64,10 +66,11 @@ Le jeton GitHub est chiffré par le trousseau du système (GNOME Keyring ou KWal
 git clone https://github.com/CReapeXx/quai.git && cd quai
 npm ci
 npm start              # lance Quai depuis les sources
+npm test               # tests automatiques
 npm run build:deb      # construit dist/quai_<version>_amd64.deb
 ```
 
-Pour publier une version : mets à jour `version` dans `package.json` et `CHANGELOG.md`, puis pousse un tag `vX.Y.Z`. GitHub Actions construit le `.deb` et l'ajoute à la release.
+Les contributions sont les bienvenues : lis [CONTRIBUTING.md](CONTRIBUTING.md). Pour la sécurité, voir [SECURITY.md](SECURITY.md).
 
 ## Licence
 

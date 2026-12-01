@@ -4,7 +4,7 @@
 set -euo pipefail
 
 REPO="CReapeXx/quai"
-URL="https://github.com/${REPO}/releases/latest/download/quai_amd64.deb"
+BASE="https://github.com/${REPO}/releases/latest/download"
 
 if [ "$(uname -m)" != "x86_64" ]; then
   echo "Quai n'est disponible que pour x86_64 pour l'instant." >&2; exit 1
@@ -16,8 +16,16 @@ fi
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 chmod 755 "$TMP"
 echo "⬇  Téléchargement de Quai…"
-curl -fL --progress-bar -o "$TMP/quai_amd64.deb" "$URL"
+curl -fL --progress-bar -o "$TMP/quai_amd64.deb" "$BASE/quai_amd64.deb"
+curl -fsSL -o "$TMP/SHA256SUMS" "$BASE/SHA256SUMS"
 chmod 644 "$TMP/quai_amd64.deb"
+
+# Vérifie que le paquet est bien celui publié par la CI du dépôt
+echo "🔒 Vérification de l'intégrité…"
+if ! (cd "$TMP" && grep ' quai_amd64.deb$' SHA256SUMS | sha256sum -c --status -); then
+  echo "❌ Le paquet téléchargé ne correspond pas à la somme SHA-256 publiée. Installation annulée." >&2; exit 1
+fi
+echo "   Somme SHA-256 vérifiée ✓"
 
 echo "📦 Installation (mot de passe administrateur demandé)…"
 sudo apt install -y "$TMP/quai_amd64.deb"

@@ -13,14 +13,16 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - name: Syntaxe JavaScript
-        run: for f in main.js preload.js lib/*.js renderer/*.js build/*.js; do node --check "$f"; done
+        run: for f in main.js preload.js lib/*.js renderer/*.js build/*.js test/*.js; do node --check "$f"; done
+      - name: Tests
+        run: npm test
       - name: Scripts shell
         run: bash -n build-deb.sh && bash -n install.sh
       - name: Pas de secret ni de donnée perso dans le code
