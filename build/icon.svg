@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#3d86ff"/>
+      <stop offset="0.55" stop-color="#1d63ed"/>
+      <stop offset="1" stop-color="#0a2f86"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="boxA" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dbe7ff"/>
+    </linearGradient>
+    <linearGradient id="boxB" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7ff0c3"/>
+      <stop offset="1" stop-color="#27c486"/>
+    </linearGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b3a9e"/>
+      <stop offset="1" stop-color="#061d57"/>
+    </linearGradient>
+    <clipPath id="sq"><rect x="16" y="16" width="480" height="480" rx="112"/></clipPath>
+    <filter id="sh" x="-20%" y="-20%" width="140%" height="160%"><feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#04163f" flood-opacity=".45"/></filter>
+  </defs>
+
+  <g clip-path="url(#sq)">
+    <rect x="16" y="16" width="480" height="480" fill="url(#bg)"/>
+    <rect x="16" y="16" width="480" height="230" fill="url(#shine)"/>
+    <!-- mer -->
+    <path d="M16 372 C 86 342, 146 402, 216 372 S 346 342, 416 372 S 496 380, 496 372 V496 H16 Z" fill="url(#sea)"/>
+    <path d="M16 372 C 86 342, 146 402, 216 372 S 346 342, 416 372 S 496 380, 496 372" fill="none" stroke="#8fb8ff" stroke-width="10" stroke-linecap="round" opacity=".9"/>
+
+    <!-- conteneurs -->
+    <g filter="url(#sh)">
+      <g>
+        <rect x="104" y="242" width="140" height="104" rx="14" fill="url(#boxA)"/>
+        <g stroke="#1d63ed" stroke-opacity=".35" stroke-width="8" stroke-linecap="round"><path d="M134 264v60M162 264v60M190 264v60M218 264v60"/></g>
+      </g>
+      <g>
+        <rect x="268" y="242" width="140" height="104" rx="14" fill="url(#boxA)"/>
+        <g stroke="#1d63ed" stroke-opacity=".35" stroke-width="8" stroke-linecap="round"><path d="M298 264v60M326 264v60M354 264v60M382 264v60"/></g>
+      </g>
+      <g>
+        <rect x="186" y="120" width="140" height="104" rx="14" fill="url(#boxB)"/>
+        <g stroke="#0b6b45" stroke-opacity=".35" stroke-width="8" stroke-linecap="round"><path d="M216 142v60M244 142v60M272 142v60M300 142v60"/></g>
+      </g>
+    </g>
+  </g>
+  <rect x="17.5" y="17.5" width="477" height="477" rx="110.5" fill="none" stroke="#fff" stroke-opacity=".18" stroke-width="3"/>
+</svg>

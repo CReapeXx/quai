@@ -1,0 +1,848 @@
+/* global quai, icon, BRANDS */
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const api = (name, ...a) => quai.call(name, ...a);
+const LOGO_IMG = (cls) => `<img class="${cls}" src="../build/icons/128.png" alt="">`;
+
+const S = {
+  view: 'containers', // containers | images | volumes | networks | system | project | container
+  search: '', filter: localStorage.getItem('filter') || 'all',
+  closedGroups: new Set(JSON.parse(localStorage.getItem('closedGroups') || '[]')),
+  containers: [], images: [], volumes: [], networks: [], df: null, info: null, version: null, projects: {},
+  stats: {}, detail: null, project: null, projectTab: 'services',
+  account: null, pulling: null, loaded: false, prev: new Map(),
+};
+
+// ================= Utilitaires =================
+function bytes(n) {
+  if (n === undefined || n === null || Number.isNaN(n)) return '—';
+  const u = ['o', 'Ko', 'Mo', 'Go', 'To']; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(n >= 100 || i === 0 ? 0 : 1)} ${u[i]}`;
+}
+function ago(sec) {
+  const d = Date.now() / 1000 - sec;
+  if (d < 60) return "à l'instant";
+  if (d < 3600) return `il y a ${Math.floor(d / 60)} min`;
+  if (d < 86400) return `il y a ${Math.floor(d / 3600)} h`;
+  if (d < 86400 * 30) return `il y a ${Math.floor(d / 86400)} j`;
+  return `il y a ${Math.floor(d / 86400 / 30)} mois`;
+}
+const cname = (c) => (c.Names?.[0] || c.Id.slice(0, 12)).replace(/^\//, '');
+const short = (id) => String(id).replace(/^sha256:/, '').slice(0, 12);
+const proj = (c) => c.Labels?.['com.docker.compose.project'];
+const svc = (c) => c.Labels?.['com.docker.compose.service'];
+const matches = (...f) => !S.search || f.some((x) => String(x || '').toLowerCase().includes(S.search));
+const SVC_COLORS = ['#5b9dff', '#4fd1a5', '#f5b14c', '#e879c6', '#a78bfa', '#5ad3e8', '#ff8a65', '#c3e86b'];
+const svcColor = (name) => SVC_COLORS[[...String(name)].reduce((a, ch) => a + ch.charCodeAt(0), 0) % SVC_COLORS.length];
+
+// Statut identique à « docker compose ps » : Running / Healthy / Starting / Unhealthy / Created / Exited (code) / Paused / Restarting / Dead
+function cstate(c) {
+  const s = c.State, st = c.Status || '';
+  if (s === 'running') {
+    if (/\(unhealthy\)/.test(st)) return { label: 'Unhealthy', cls: 'bad' };
+    if (/health: starting/.test(st)) return { label: 'Starting', cls: 'warn' };
+    if (/\(healthy\)/.test(st)) return { label: 'Healthy', cls: 'ok live' };
+    return { label: 'Running', cls: 'ok live' };
+  }
+  if (s === 'exited') {
+    const code = (st.match(/Exited \((-?\d+)\)/) || [])[1];
+    return { label: `Exited (${code ?? '?'})`, cls: 'bad', code: Number(code) };
+  }
+  return ({
+    created: { label: 'Created', cls: 'idle' }, paused: { label: 'Paused', cls: 'warn' }, restarting: { label: 'Restarting', cls: 'warn' },
+    dead: { label: 'Dead', cls: 'bad' }, removing: { label: 'Removing', cls: 'warn' },
+  })[s] || { label: s, cls: 'idle' };
+}
+function cstateInspect(c) {
+  const st = c.State;
+  const h = st.Health?.Status;
+  const statusStr = st.Status === 'running' ? `Up ${h ? `(${h === 'starting' ? 'health: starting' : h})` : ''}` : st.Status === 'exited' ? `Exited (${st.ExitCode})` : '';
+  return cstate({ State: st.Status, Status: statusStr });
+}
+// Statut d'un projet, résumé comme « docker compose ls » mais en couleur
+function groupState(cs) {
+  if (!cs.length) return { label: 'Down', cls: 'bad' };
+  const n = cs.length, run = cs.filter((c) => c.State === 'running').length;
+  const anyBad = cs.some((c) => cstate(c).cls === 'bad');
+  if (cs.every((c) => c.State === 'created')) return { label: `Created (${n})`, cls: 'idle' };
+  if (run === n) return { label: `Running (${run}/${n})`, cls: anyBad ? 'bad' : cs.some((c) => cstate(c).cls === 'warn') ? 'warn' : 'ok live' };
+  if (run === 0) return { label: `Exited (${n})`, cls: 'bad' };
+  return { label: `Running (${run}/${n})`, cls: anyBad ? 'bad' : 'warn' };
+}
+const pill = (s) => `<span class="pill ${s.cls}">${esc(s.label)}</span>`;
+
+function toast(msg, error = false) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (error ? ' error' : '');
+  t.innerHTML = icon(error ? 'alert' : 'check') + `<span>${esc(msg)}</span>`;
+  $('#toasts').appendChild(t);
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 250); }, error ? 6000 : 2800);
+}
+async function act(fn, okMsg) {
+  try { const r = await fn(); if (okMsg) toast(okMsg); await refresh(); return r ?? true; }
+  catch (e) { toast(e.message, true); return null; }
+}
+function modal(html, { wide = false, onClose } = {}) {
+  const root = $('#modalRoot');
+  root.innerHTML = `<div class="backdrop"><div class="modal ${wide ? 'wide' : ''}">${html}</div></div>`;
+  const close = () => { root.innerHTML = ''; onClose?.(); };
+  root.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
+  $('.backdrop', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('backdrop')) close(); });
+  return { el: $('.modal', root), close };
+}
+function confirmBox(title, text, danger = 'Supprimer') {
+  return new Promise((resolve) => {
+    let answered = false;
+    const m = modal(`<header>${icon('alert')}<h3>${esc(title)}</h3><button class="icon-btn" data-close>${icon('x')}</button></header>
+      <div class="body"><div>${text}</div></div>
+      <footer><button class="btn" data-close>Annuler</button><button class="btn danger solid" id="ok">${esc(danger)}</button></footer>`,
+    { onClose: () => { if (!answered) resolve(false); } });
+    $('#ok', m.el).onclick = () => { answered = true; m.close(); resolve(true); };
+    $('#ok', m.el).focus();
+  });
+}
+
+// ================= Données =================
+async function refresh() {
+  try {
+    const [containers, images, vols, projects] = await Promise.all([api('containers'), api('images'), api('volumes'), api('projects')]);
+    S.containers = containers; S.images = images; S.volumes = vols.Volumes || []; S.projects = projects;
+    if (S.view === 'networks') S.networks = await api('networks');
+    if (S.view === 'system' || S.view === 'volumes') S.df = await api('df');
+    setEngine(true);
+    notifyChanges();
+  } catch (e) {
+    setEngine(false, e.message);
+  }
+  S.loaded = true;
+  const run = S.containers.filter((c) => c.State === 'running').length;
+  $('#countContainers').textContent = `${run}/${S.containers.length}`;
+  $('#countImages').textContent = S.images.length;
+  $('#countVolumes').textContent = S.volumes.length;
+  renderProjectNav();
+  if (S.view !== 'container' && !(S.view === 'project' && S.projectTab === 'logs')) render();
+}
+async function refreshStats() {
+  if (!['containers', 'project'].includes(S.view) || document.hidden) return;
+  const ids = S.containers.filter((c) => c.State === 'running' && (S.view !== 'project' || proj(c) === S.project)).map((c) => c.Id);
+  if (!ids.length) return;
+  try { S.stats = await api('statsAll', ids); } catch { return; }
+  document.querySelectorAll('[data-stat]').forEach((el) => {
+    const s = S.stats[el.dataset.id];
+    if (s) el.innerHTML = el.dataset.stat === 'cpu' ? meterCpu(s) : meterMem(s);
+  });
+}
+function setEngine(on, err) {
+  const el = $('#engine');
+  el.className = 'engine ' + (on ? 'on' : 'off');
+  $('#engineText').innerHTML = on ? `Moteur actif${S.live ? ' <span class="live-tag">temps réel</span>' : ''}` : /EACCES/.test(err || '') ? 'Accès refusé au socket' : 'Moteur arrêté';
+  $('#engineSub').textContent = on && S.info ? `Docker ${S.version?.Version || ''} · ${S.info.NCPU} CPU · ${bytes(S.info.MemTotal)}` : on ? '' : 'sudo systemctl start docker';
+}
+
+// Notifications système quand un conteneur plante ou devient « unhealthy »
+function notifyChanges() {
+  const notifOn = localStorage.getItem('notif') !== 'off';
+  for (const c of S.containers) {
+    const now = cstate(c), before = S.prev.get(c.Id);
+    if (S.loaded && before && before.label !== now.label && notifOn) {
+      const crashed = c.State === 'exited' && before.cls.startsWith('ok') && ![0, 130, 137, 143].includes(now.code);
+      const unhealthy = now.label === 'Unhealthy';
+      if (crashed || unhealthy) {
+        new Notification(`Quai · ${cname(c)}`, { body: crashed ? `Le conteneur s'est arrêté : ${now.label}` : 'Le healthcheck échoue (Unhealthy)', icon: '../build/icons/128.png' });
+      }
+    }
+    S.prev.set(c.Id, now);
+  }
+}
+
+// ================= Navigation =================
+function go(view, extra = {}) {
+  S.view = view;
+  Object.assign(S, extra);
+  if (view !== 'container') { S.detail = null; clearInterval(detailTimer); }
+  if (view !== 'project') clearInterval(projectLogTimer);
+  const main = $('#main');
+  main.scrollTop = 0;
+  main.classList.add('enter');
+  clearTimeout(go.t); go.t = setTimeout(() => main.classList.remove('enter'), 250);
+  render();
+  refresh();
+}
+function render() {
+  document.querySelectorAll('.sidebar a[data-page]').forEach((a) => a.classList.toggle('active', a.dataset.page === S.view));
+  document.querySelectorAll('#projectNav a').forEach((a) => a.classList.toggle('active', S.view === 'project' && a.dataset.project === S.project));
+  if (S.view === 'container') return;
+  const main = $('#main');
+  const scroll = main.scrollTop;
+  const pages = { containers: pageContainers, images: pageImages, volumes: pageVolumes, networks: pageNetworks, system: pageSystem, project: pageProject };
+  main.innerHTML = (pages[S.view] || pageContainers)();
+  main.scrollTop = scroll;
+  if (S.view === 'images') drawPull();
+  if (S.view === 'project' && S.projectTab === 'logs') startProjectLogs();
+}
+function allProjectNames() {
+  const names = new Set(Object.keys(S.projects));
+  S.containers.forEach((c) => proj(c) && names.add(proj(c)));
+  return [...names].sort();
+}
+function renderProjectNav() {
+  const names = allProjectNames();
+  const colors = { ok: 'var(--green)', bad: 'var(--red)', warn: 'var(--amber)', idle: 'var(--dim)' };
+  $('#projectNav').innerHTML = names.length ? names.map((p) => {
+    const st = groupState(S.containers.filter((c) => proj(c) === p));
+    return `<a data-project="${esc(p)}" class="${S.view === 'project' && S.project === p ? 'active' : ''}" title="${esc(st.label)}"><span class="pdot" style="background:${colors[st.cls.split(' ')[0]]}"></span>${esc(p)}</a>`;
+  }).join('') : '<div class="empty-nav">Aucun projet</div>';
+}
+
+// ================= Briques d'affichage =================
+function head(title, desc, actions = '') {
+  return `<div class="page-head"><div><h1>${title}</h1><p>${desc}</p></div><div class="actions">${actions}</div></div>`;
+}
+function empty(ic, title, text) { return `<div class="empty">${icon(ic)}<h3>${title}</h3><div>${text}</div></div>`; }
+function meterCpu(s) { return `<div class="meter"><span>${s.cpu.toFixed(1)} %</span><div class="track"><span style="width:${Math.min(100, s.cpu)}%"></span></div></div>`; }
+function meterMem(s) { return `<div class="meter mem"><span>${bytes(s.mem)}</span><div class="track"><span style="width:${s.memLimit ? Math.min(100, (s.mem / s.memLimit) * 100 * 4) : 0}%"></span></div></div>`; }
+function statCell(c, kind) {
+  if (c.State !== 'running') return '<span class="muted">—</span>';
+  const s = S.stats[c.Id];
+  return `<span data-stat="${kind}" data-id="${c.Id}">${s ? (kind === 'cpu' ? meterCpu(s) : meterMem(s)) : '<span class="muted">…</span>'}</span>`;
+}
+function portsHtml(c) {
+  const seen = new Set();
+  return (c.Ports || []).filter((p) => p.PublicPort && !seen.has(p.PublicPort) && seen.add(p.PublicPort))
+    .map((p) => `<a class="port" data-action="open-port" data-port="${p.PublicPort}" title="Ouvrir http://localhost:${p.PublicPort}">${p.PublicPort}:${p.PrivatePort}${icon('external')}</a>`).join('') || '<span class="muted">—</span>';
+}
+function containerActions(c) {
+  const running = c.State === 'running';
+  return `<div class="row-actions">
+    ${running
+      ? `<button class="icon-btn" data-action="stop" data-id="${c.Id}" title="Arrêter">${icon('stop')}</button>`
+      : `<button class="icon-btn go" data-action="start" data-id="${c.Id}" title="Démarrer">${icon('play')}</button>`}
+    <button class="icon-btn" data-action="restart" data-id="${c.Id}" title="Redémarrer">${icon('restart')}</button>
+    <button class="icon-btn" data-action="detail" data-id="${c.Id}" data-tab="logs" title="Logs">${icon('logs')}</button>
+    ${running ? `<button class="icon-btn" data-action="terminal" data-id="${c.Id}" title="Ouvrir un terminal">${icon('terminal')}</button>` : ''}
+    <button class="icon-btn del" data-action="remove" data-id="${c.Id}" data-name="${esc(cname(c))}" title="Supprimer">${icon('trash')}</button>
+  </div>`;
+}
+function containerRow(c, child = false) {
+  const st = cstate(c);
+  const ico = st.cls.startsWith('ok') ? '' : st.cls === 'bad' ? 'bad' : 'off';
+  const label = child && svc(c) ? svc(c) : cname(c);
+  return `<tr class="${child ? 'child' : ''}">
+    <td><div class="name-cell"><div class="ctr-ico ${ico}">${icon('box')}</div><div style="min-width:0">
+      <div class="title link" data-action="detail" data-id="${c.Id}" title="${esc(cname(c))}">${esc(label)}</div>
+      <div class="sub"><span class="mono">${short(c.Id)}</span> · ${ago(c.Created)}</div></div></div></td>
+    <td class="mono">${esc(c.Image.length > 36 ? short(c.Image) : c.Image)}</td>
+    <td>${pill(st)}<div class="status-sub">${esc(c.Status)}</div></td>
+    <td>${portsHtml(c)}</td>
+    <td>${statCell(c, 'cpu')}</td>
+    <td>${statCell(c, 'mem')}</td>
+    <td>${containerActions(c)}</td>
+  </tr>`;
+}
+function projectActions(p, cs) {
+  const running = cs.filter((c) => c.State === 'running').length;
+  const known = !!S.projects[p];
+  if (!cs.length) {
+    return `<div class="row-actions">
+      ${known ? `<button class="icon-btn go" data-action="compose" data-project="${esc(p)}" data-op="up" title="docker compose up -d">${icon('play')}</button>` : ''}
+      <button class="icon-btn del" data-action="forget" data-project="${esc(p)}" title="Retirer de la liste">${icon('x')}</button></div>`;
+  }
+  return `<div class="row-actions">
+    ${running === cs.length
+      ? `<button class="icon-btn" data-action="compose" data-project="${esc(p)}" data-op="stop" title="docker compose stop">${icon('stop')}</button>`
+      : `<button class="icon-btn go" data-action="compose" data-project="${esc(p)}" data-op="up" title="docker compose up -d">${icon('play')}</button>`}
+    <button class="icon-btn" data-action="compose" data-project="${esc(p)}" data-op="restart" title="docker compose restart">${icon('restart')}</button>
+    <button class="icon-btn" data-action="open-project" data-project="${esc(p)}" data-tab="logs" title="Logs du projet">${icon('logs')}</button>
+    <button class="icon-btn del" data-action="compose" data-project="${esc(p)}" data-op="down" title="docker compose down">${icon('down')}</button>
+  </div>`;
+}
+const TABLE_HEAD = '<colgroup><col style="width:25%"><col style="width:16%"><col style="width:17%"><col style="width:14%"><col style="width:10%"><col style="width:12%"><col style="width:168px"></colgroup><thead><tr><th>Nom</th><th>Image</th><th>Statut</th><th>Ports</th><th>CPU</th><th>Mémoire</th><th style="text-align:right">Actions</th></tr></thead>';
+
+// ================= Page Conteneurs =================
+function pageContainers() {
+  let list = S.containers.filter((c) => matches(cname(c), c.Image, c.Id, proj(c), svc(c)));
+  if (S.filter === 'running') list = list.filter((c) => c.State === 'running');
+  if (S.filter === 'stopped') list = list.filter((c) => c.State !== 'running');
+  const running = S.containers.filter((c) => c.State === 'running').length;
+  // « En erreur » = vrais plantages (un arrêt normal donne 0, 130, 137 ou 143)
+  const failing = S.containers.filter((c) => { const s = cstate(c); return s.cls === 'bad' && ![0, 130, 137, 143].includes(s.code); }).length;
+  const projNames = allProjectNames();
+  const top = head('Conteneurs', 'Tout ce qui tourne (ou pas) sur ton moteur Docker.', `<button class="btn" data-action="prune" data-what="containers">${icon('broom')}Nettoyer les arrêtés</button>`)
+    + `<div class="cards">
+      <div class="card accent"><div class="k">${icon('play')}En cours</div><div class="v">${running}<small>/ ${S.containers.length}</small></div></div>
+      <div class="card"><div class="k">${icon('alert')}En erreur</div><div class="v" style="color:${failing ? 'var(--red)' : 'inherit'}">${failing}</div></div>
+      <div class="card"><div class="k">${icon('stack')}Projets Compose</div><div class="v">${projNames.length}</div></div>
+      <div class="card"><div class="k">${icon('layers')}Images</div><div class="v">${S.images.length}</div></div>
+    </div>
+    <div class="toolbar"><div class="seg">${[['all', 'Tous'], ['running', 'En cours'], ['stopped', 'Arrêtés']].map(([k, l]) => `<button data-action="filter" data-f="${k}" class="${S.filter === k ? 'active' : ''}">${l}</button>`).join('')}</div>
+      <div class="grow"></div><span class="muted">${list.length} conteneur(s)</span></div>`;
+
+  // Projets : ceux qui ont des conteneurs + ceux connus mais « down »
+  const groups = new Map(); const solo = [];
+  for (const c of list) { const p = proj(c); if (p) { if (!groups.has(p)) groups.set(p, []); groups.get(p).push(c); } else solo.push(c); }
+  if (S.filter !== 'running') for (const p of Object.keys(S.projects)) if (!groups.has(p) && !S.containers.some((c) => proj(c) === p) && matches(p)) groups.set(p, []);
+
+  if (!groups.size && !solo.length) {
+    return top + (S.containers.length ? empty('search', 'Aucun résultat', 'Rien ne correspond au filtre.') : empty('box', 'Aucun conteneur', 'Lance un projet avec <code>docker compose up -d</code> ou une image depuis <a data-goto="images">Images</a>.'));
+  }
+  let rows = '';
+  for (const [p, cs] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const all = S.containers.filter((c) => proj(c) === p);
+    const st = groupState(all);
+    const open = cs.length && (!S.closedGroups.has(p) || !!S.search);
+    rows += `<tr class="group ${open ? 'open' : ''} ${cs.length ? '' : 'down'}" data-action="toggle-group" data-group="${esc(p)}">
+      <td><div class="name-cell"><span class="chev">${cs.length ? icon('chevron') : '<span style="width:16px"></span>'}</span><div class="ctr-ico proj">${icon('stack')}</div><div style="min-width:0">
+        <div class="title link" data-action="open-project" data-project="${esc(p)}">${esc(p)}</div>
+        <div class="sub">${all.length ? all.map((c) => `<span class="svc-chip" style="--c:${c.State === 'running' ? 'var(--green)' : cstate(c).cls === 'bad' ? 'var(--red)' : 'var(--dim)'}">${esc(svc(c) || cname(c))}</span>`).join('') : 'docker compose down — aucun conteneur'}</div></div></div></td>
+      <td class="muted">Compose</td><td>${pill(st)}</td><td></td><td></td><td></td>
+      <td>${projectActions(p, all)}</td></tr>`;
+    if (open) rows += cs.sort((a, b) => (svc(a) || '').localeCompare(svc(b) || '')).map((c) => containerRow(c, true)).join('');
+  }
+  rows += solo.map((c) => containerRow(c)).join('');
+  return top + `<div class="table-wrap"><table class="table fixed">${TABLE_HEAD}<tbody>${rows}</tbody></table></div>`;
+}
+
+// ================= Page Projet Compose =================
+function pageProject() {
+  const p = S.project;
+  const cs = S.containers.filter((c) => proj(c) === p).sort((a, b) => (svc(a) || '').localeCompare(svc(b) || ''));
+  const info = S.projects[p];
+  const st = groupState(cs);
+  const running = cs.filter((c) => c.State === 'running').length;
+  const btn = (op, ic, label, cls = '') => `<button class="btn ${cls}" data-action="compose" data-project="${esc(p)}" data-op="${op}" ${info ? '' : 'disabled title="Dossier du projet inconnu"'}>${icon(ic)}${label}</button>`;
+  let html = `<a class="back" data-goto="containers">${icon('back')}Conteneurs</a>
+    <div class="detail-head"><div class="ctr-ico proj">${icon('stack')}</div><div>
+      <h1>${esc(p)}</h1>
+      <div class="meta">${pill(st)}${info ? `<a class="path" data-action="open-folder" data-dir="${esc(info.workingDir)}" title="Ouvrir le dossier">${icon('folder')}${esc(info.workingDir)}</a>` : ''}</div></div>
+      <div class="actions">
+        ${running === cs.length && cs.length ? btn('stop', 'stop', 'Stop') : btn('up', 'play', 'Up', 'green')}
+        ${btn('restart', 'restart', 'Restart')}
+        ${btn('build', 'hammer', 'Rebuild')}
+        ${btn('down', 'down', 'Down', 'danger')}
+      </div></div>
+    <div class="tabs">${[['services', 'box', `Services (${cs.length})`], ['logs', 'logs', 'Logs']].map(([k, ic, l]) => `<button data-action="project-tab" data-tab="${k}" class="${S.projectTab === k ? 'active' : ''}">${icon(ic)}${l}</button>`).join('')}</div>`;
+  if (S.projectTab === 'logs') {
+    return html + `<div class="toolbar"><label class="toggle"><input type="checkbox" id="follow" checked><span class="sw"></span>Suivre</label>
+      <div class="grow"></div>${cs.map((c) => `<span class="svc-chip" style="--c:${svcColor(svc(c))}">${esc(svc(c))}</span>`).join('')}
+      <button class="btn" data-action="copy-logs">${icon('copy')}Copier</button></div><div class="logs" id="logs">Chargement…</div>`;
+  }
+  if (!cs.length) return html + empty('down', 'Projet arrêté (down)', info ? 'Les conteneurs ont été supprimés. Clique sur <b>Up</b> pour les recréer.' : 'Aucun conteneur.');
+  return html + `<div class="table-wrap"><table class="table fixed">${TABLE_HEAD}<tbody>${cs.map((c) => containerRow(c)).join('')}</tbody></table></div>`;
+}
+let projectLogTimer = null;
+function startProjectLogs() {
+  clearInterval(projectLogTimer);
+  const load = async (first) => {
+    const el = $('#logs'); if (!el || S.view !== 'project' || S.projectTab !== 'logs') return clearInterval(projectLogTimer);
+    try {
+      const lines = await api('projectLogs', S.project, 300);
+      el.innerHTML = lines.length ? lines.map((l) => `<span class="svc" style="color:${svcColor(l.svc)}">${esc(l.svc.padEnd(10))}</span>│ ${colorLine(l.line)}`).join('\n') : '<span class="ts">Aucun log.</span>';
+      if (first || $('#follow')?.checked) el.scrollTop = el.scrollHeight;
+    } catch (e) { if (first) el.textContent = e.message; }
+  };
+  load(true);
+  projectLogTimer = setInterval(() => load(false), 2500);
+}
+
+// Exécute une commande docker compose et affiche la sortie en direct
+let composeListener = null;
+quai.onComposeOutput((d) => composeListener?.(d));
+async function runCompose(p, op) {
+  const labels = { up: 'Démarrage', build: 'Reconstruction', stop: 'Arrêt', restart: 'Redémarrage', down: 'Down' };
+  if (op === 'down' && !(await confirmBox(`docker compose down — ${p}`, `Les conteneurs et le réseau de <b>${esc(p)}</b> seront supprimés.<br>Les <b>volumes sont conservés</b> (tes données restent). Tu pourras tout relancer avec <b>Up</b>.`, 'Down'))) return;
+  let done = false;
+  const m = modal(`<header><span id="cIco">${icon('restart', 'spin')}</span><h3>${labels[op]} · ${esc(p)}</h3><button class="icon-btn" data-close>${icon('x')}</button></header>
+    <div class="body"><div class="console" id="console"></div></div>
+    <footer><div class="left" id="cState">En cours…</div><button class="btn" data-close>Fermer</button></footer>`, { wide: true, onClose: () => { composeListener = null; } });
+  const out = $('#console', m.el);
+  composeListener = (d) => {
+    if (d.project !== p) return;
+    const cls = d.line.startsWith('$') ? 'cmd' : /error|failed/i.test(d.line) ? 'bad' : /Started|Healthy|Running|Created|Built|Stopped|Removed/.test(d.line) ? 'ok' : '';
+    out.insertAdjacentHTML('beforeend', `<span class="${cls}">${esc(d.line)}</span>\n`);
+    out.scrollTop = out.scrollHeight;
+  };
+  const refreshLoop = setInterval(() => { if (!done) refresh(); }, 1500);
+  const r = await quai.compose(p, op);
+  done = true; clearInterval(refreshLoop);
+  if (!$('#console')) { r.ok ? toast(`${p} : ${labels[op].toLowerCase()} terminé`) : toast(`${p} : échec (${r.error || 'code ' + r.code})`, true); }
+  $('#cIco') && ($('#cIco').innerHTML = icon(r.ok ? 'check' : 'alert'));
+  if ($('#cState')) $('#cState').innerHTML = r.ok ? `<span style="color:var(--green)">${icon('check')}</span>Terminé` : `<span style="color:var(--red)">${icon('alert')}</span>Échec ${esc(r.error || '(code ' + r.code + ')')}`;
+  if (r.ok) { setTimeout(() => { if ($('#console') === out) m.close(); }, 1200); toast(`${p} : ${labels[op].toLowerCase()} terminé`); }
+  await refresh();
+}
+
+// ================= Page Images =================
+function pageImages() {
+  const used = new Set(S.containers.map((c) => c.ImageID));
+  const list = S.images.filter((i) => matches(...(i.RepoTags || []), i.Id));
+  const total = S.images.reduce((a, i) => a + i.Size, 0);
+  let html = head('Images', `${S.images.length} image(s) · ${bytes(total)} au total`, `<button class="btn" data-action="prune" data-what="images">${icon('broom')}Nettoyer les inutilisées</button>`)
+    + `<div class="pull"><input class="input" id="pullRef" placeholder="Télécharger une image : nginx, postgres:17, mongo:8…"><button class="btn primary" data-action="pull">${icon('download')}Télécharger</button></div><div id="pullBox"></div>`;
+  if (!list.length) return html + empty('layers', 'Aucune image', 'Télécharge une image avec le champ ci-dessus.');
+  html += `<div class="table-wrap"><table class="table"><thead><tr><th>Nom</th><th>Tag</th><th>ID</th><th>Créée</th><th>Taille</th><th style="text-align:right">Actions</th></tr></thead><tbody>`;
+  for (const i of list) {
+    const tags = i.RepoTags?.length && i.RepoTags[0] !== '<none>:<none>' ? i.RepoTags : ['<none>:<none>'];
+    for (const t of tags) {
+      const k = t.lastIndexOf(':'); const repo = t.slice(0, k), tag = t.slice(k + 1);
+      const u = used.has(i.Id);
+      html += `<tr>
+        <td><div class="name-cell"><div class="ctr-ico ${u ? '' : 'off'}">${icon('layers')}</div><div><div class="title">${esc(repo)}</div>${u ? '<span class="badge">En usage</span>' : '<span class="badge grey">Inutilisée</span>'}</div></div></td>
+        <td class="mono">${esc(tag)}</td><td class="mono muted">${short(i.Id)}</td><td class="muted">${ago(i.Created)}</td><td>${bytes(i.Size)}</td>
+        <td><div class="row-actions">
+          ${repo !== '<none>' ? `<button class="icon-btn go" data-action="run-image" data-ref="${esc(t)}" data-img="${i.Id}" title="Lancer un conteneur">${icon('play')}</button>` : ''}
+          <button class="icon-btn del" data-action="remove-image" data-id="${i.Id}" data-name="${esc(t)}" title="Supprimer">${icon('trash')}</button>
+        </div></td></tr>`;
+    }
+  }
+  return html + '</tbody></table></div>';
+}
+
+// ================= Page Volumes =================
+function pageVolumes() {
+  const sizes = {};
+  for (const v of S.df?.Volumes || []) sizes[v.Name] = v.UsageData?.Size;
+  const usedBy = {};
+  for (const c of S.containers) for (const m of c.Mounts || []) if (m.Type === 'volume') (usedBy[m.Name] ||= []).push(svc(c) || cname(c));
+  const list = S.volumes.filter((v) => matches(v.Name, v.Labels?.['com.docker.compose.project']));
+  let html = head('Volumes', 'Les données persistantes de tes conteneurs.', `<button class="btn" data-action="prune" data-what="volumes">${icon('broom')}Nettoyer les inutilisés</button>`);
+  if (!list.length) return html + empty('disk', 'Aucun volume', 'Les volumes apparaissent quand un conteneur en crée un.');
+  html += `<div class="table-wrap"><table class="table"><thead><tr><th>Nom</th><th>Projet</th><th>Utilisé par</th><th>Créé</th><th>Taille</th><th style="text-align:right">Actions</th></tr></thead><tbody>`;
+  for (const v of list) {
+    const u = usedBy[v.Name], p = v.Labels?.['com.docker.compose.project'];
+    html += `<tr><td><div class="name-cell"><div class="ctr-ico ${u ? '' : 'off'}">${icon('disk')}</div><div class="title" title="${esc(v.Name)}">${esc(v.Name.length > 40 ? short(v.Name) : v.Name)}</div></div></td>
+      <td>${p ? `<a data-action="open-project" data-project="${esc(p)}">${esc(p)}</a>` : '<span class="muted">—</span>'}</td>
+      <td>${u ? u.map((n) => `<span class="badge">${esc(n)}</span>`).join(' ') : '<span class="badge grey">Aucun</span>'}</td>
+      <td class="muted">${v.CreatedAt ? ago(Date.parse(v.CreatedAt) / 1000) : '—'}</td>
+      <td>${sizes[v.Name] >= 0 ? bytes(sizes[v.Name]) : '<span class="muted">—</span>'}</td>
+      <td><div class="row-actions"><button class="icon-btn del" data-action="remove-volume" data-name="${esc(v.Name)}" title="Supprimer">${icon('trash')}</button></div></td></tr>`;
+  }
+  return html + '</tbody></table></div>';
+}
+
+// ================= Page Réseaux =================
+function pageNetworks() {
+  const builtin = ['bridge', 'host', 'none'];
+  const list = S.networks.filter((n) => matches(n.Name, n.Driver));
+  let html = head('Réseaux', 'Les réseaux qui relient tes conteneurs.', `<button class="btn" data-action="prune" data-what="networks">${icon('broom')}Nettoyer les inutilisés</button>`);
+  html += `<div class="table-wrap"><table class="table"><thead><tr><th>Nom</th><th>Driver</th><th>Sous-réseau</th><th>Portée</th><th>ID</th><th style="text-align:right">Actions</th></tr></thead><tbody>`;
+  for (const n of list) {
+    const subnet = n.IPAM?.Config?.map((c) => c.Subnet).filter(Boolean).join(', ') || '—';
+    html += `<tr><td><div class="name-cell"><div class="ctr-ico">${icon('network')}</div><div class="title">${esc(n.Name)}</div>${builtin.includes(n.Name) ? '<span class="badge grey">système</span>' : ''}</div></td>
+      <td class="muted">${esc(n.Driver)}</td><td class="mono">${esc(subnet)}</td><td class="muted">${esc(n.Scope)}</td><td class="mono muted">${short(n.Id)}</td>
+      <td><div class="row-actions">${builtin.includes(n.Name) ? '' : `<button class="icon-btn del" data-action="remove-network" data-id="${n.Id}" data-name="${esc(n.Name)}" title="Supprimer">${icon('trash')}</button>`}</div></td></tr>`;
+  }
+  return html + '</tbody></table></div>';
+}
+
+// ================= Page Système =================
+function pageSystem() {
+  const i = S.info || {}, v = S.version || {}, df = S.df || {};
+  const imgSize = (df.Images || []).reduce((a, x) => a + x.Size, 0);
+  const ctrSize = (df.Containers || []).reduce((a, x) => a + (x.SizeRw || 0), 0);
+  const volSize = (df.Volumes || []).reduce((a, x) => a + Math.max(0, x.UsageData?.Size || 0), 0);
+  const cache = (df.BuildCache || []).reduce((a, x) => a + x.Size, 0);
+  const total = imgSize + ctrSize + volSize + cache || 1;
+  const card = (k, ic, n, what) => `<div class="card"><div class="k">${icon(ic)}${k}</div><div class="v">${bytes(n)}</div><div class="bar"><span style="width:${Math.max(2, (n / total) * 100)}%"></span></div>
+    <button class="btn" style="margin-top:12px;height:28px" data-action="prune" data-what="${what}">${icon('broom')}Nettoyer</button></div>`;
+  return head('Système', 'État du moteur Docker et espace disque utilisé.')
+    + `<div class="kv">
+      <div class="k">Moteur</div><div class="v">Docker Engine ${esc(v.Version)} · API ${esc(v.ApiVersion)}</div>
+      <div class="k">Système</div><div class="v">${esc(i.OperatingSystem)} · noyau ${esc(i.KernelVersion)}</div>
+      <div class="k">Ressources</div><div class="v">${esc(i.NCPU)} CPU · ${bytes(i.MemTotal)} de RAM</div>
+      <div class="k">Stockage</div><div class="v">${esc(i.Driver)} · <span class="mono">${esc(i.DockerRootDir)}</span></div>
+      <div class="k">Conteneurs</div><div class="v">${i.ContainersRunning ?? 0} en cours · ${i.ContainersPaused ?? 0} en pause · ${i.ContainersStopped ?? 0} arrêtés</div>
+      <div class="k">Socket</div><div class="v mono">/var/run/docker.sock</div>
+    </div>
+    <div class="section-title">Espace disque · ${bytes(total)}</div>
+    <div class="cards">${card('Images', 'layers', imgSize, 'images')}${card('Conteneurs', 'box', ctrSize, 'containers')}${card('Volumes', 'disk', volSize, 'volumes')}${card('Cache de build', 'hammer', cache, 'builder')}</div>`;
+}
+
+// ================= Détail d'un conteneur =================
+let detailTimer = null;
+const hist = { cpu: [], mem: [] };
+async function openDetail(id, tab = 'logs') {
+  S.view = 'container'; S.detail = { id, tab };
+  hist.cpu = []; hist.mem = [];
+  clearInterval(projectLogTimer);
+  render();
+  await renderDetail();
+  clearInterval(detailTimer);
+  detailTimer = setInterval(() => updateDetail(false), 2000);
+}
+async function renderDetail() {
+  let c;
+  try { c = await api('inspect', S.detail.id); } catch (e) { toast(e.message, true); return go('containers'); }
+  const st = cstateInspect(c), on = c.State.Status === 'running';
+  const name = c.Name.replace(/^\//, '');
+  const p = c.Config.Labels?.['com.docker.compose.project'];
+  const tab = S.detail.tab;
+  $('#main').innerHTML = `<a class="back" ${p ? `data-action="open-project" data-project="${esc(p)}"` : 'data-goto="containers"'}>${icon('back')}${esc(p || 'Conteneurs')}</a>
+    <div class="detail-head"><div class="ctr-ico ${on ? '' : st.cls === 'bad' ? 'bad' : 'off'}">${icon('box')}</div><div>
+      <h1>${esc(name)}</h1><div class="meta">${pill(st)}<span class="mono">${esc(c.Config.Image)}</span></div></div>
+      <div class="actions">
+        ${on ? `<button class="btn" data-action="terminal" data-id="${c.Id}">${icon('terminal')}Terminal</button>
+               <button class="btn" data-action="pause" data-id="${c.Id}">${icon('pause')}Pause</button>
+               <button class="btn" data-action="stop" data-id="${c.Id}">${icon('stop')}Arrêter</button>`
+             : c.State.Status === 'paused' ? `<button class="btn primary" data-action="unpause" data-id="${c.Id}">${icon('play')}Reprendre</button>`
+             : `<button class="btn green" data-action="start" data-id="${c.Id}">${icon('play')}Démarrer</button>`}
+        <button class="btn" data-action="restart" data-id="${c.Id}">${icon('restart')}Redémarrer</button>
+        <button class="btn danger" data-action="remove" data-id="${c.Id}" data-name="${esc(name)}">${icon('trash')}Supprimer</button>
+      </div></div>
+    <div class="tabs">${[['logs', 'logs', 'Logs'], ['stats', 'gauge', 'Stats'], ['info', 'box', 'Infos'], ['inspect', 'copy', 'Inspect']].map(([k, ic, l]) => `<button data-action="tab" data-tab="${k}" class="${tab === k ? 'active' : ''}">${icon(ic)}${l}</button>`).join('')}</div>
+    <div id="tabBody"></div>`;
+  const body = $('#tabBody');
+  if (tab === 'logs') body.innerHTML = `<div class="toolbar"><label class="toggle"><input type="checkbox" id="follow" checked><span class="sw"></span>Suivre</label><div class="grow"></div><button class="btn" data-action="copy-logs">${icon('copy')}Copier</button></div><div class="logs" id="logs">Chargement…</div>`;
+  if (tab === 'stats') body.innerHTML = on ? `<div class="grid2"><div class="chart" id="chCpu"></div><div class="chart" id="chMem"></div></div><div class="cards" id="statCards"></div>` : empty('gauge', 'Conteneur arrêté', 'Démarre-le pour voir son CPU et sa mémoire.');
+  if (tab === 'info') {
+    const ports = Object.entries(c.NetworkSettings.Ports || {}).filter(([, b]) => b).map(([k, b]) => `${b[0].HostPort} → ${k}`).join(', ') || '—';
+    const mounts = (c.Mounts || []).map((m) => `${esc(m.Name || m.Source)} → ${esc(m.Destination)}`).join('<br>') || '—';
+    const env = (c.Config.Env || []).map((e) => esc(e.replace(/^([^=]*(PASS|SECRET|TOKEN|KEY)[^=]*)=.*/i, '$1=••••••'))).join('<br>') || '—';
+    const health = c.State.Health ? `${c.State.Health.Status} · ${c.State.Health.FailingStreak} échec(s) de suite` : 'Pas de healthcheck';
+    body.innerHTML = `<div class="kv">
+      <div class="k">ID</div><div class="v mono">${esc(c.Id)}</div>
+      <div class="k">Image</div><div class="v mono">${esc(c.Config.Image)}</div>
+      <div class="k">Commande</div><div class="v mono">${esc([...(c.Config.Entrypoint || []), ...(c.Config.Cmd || [])].join(' ') || '—')}</div>
+      <div class="k">Créé</div><div class="v">${new Date(c.Created).toLocaleString('fr-FR')}</div>
+      <div class="k">Démarré</div><div class="v">${on ? new Date(c.State.StartedAt).toLocaleString('fr-FR') : '—'}</div>
+      <div class="k">Code de sortie</div><div class="v">${on ? '—' : esc(c.State.ExitCode)}${c.State.Error ? ` · <span style="color:var(--red)">${esc(c.State.Error)}</span>` : ''}</div>
+      <div class="k">Healthcheck</div><div class="v">${esc(health)}</div>
+      <div class="k">Ports</div><div class="v mono">${esc(ports)}</div>
+      <div class="k">Réseaux</div><div class="v">${Object.entries(c.NetworkSettings.Networks || {}).map(([n, x]) => `${esc(n)} <span class="mono muted">${esc(x.IPAddress)}</span>`).join('<br>') || '—'}</div>
+      <div class="k">Volumes</div><div class="v mono">${mounts}</div>
+      <div class="k">Redémarrage</div><div class="v">${esc(c.HostConfig.RestartPolicy?.Name || 'no')}</div>
+      <div class="k">Variables</div><div class="v mono">${env}</div></div>`;
+  }
+  if (tab === 'inspect') body.innerHTML = `<div class="logs"><pre class="json">${esc(JSON.stringify(c, null, 2))}</pre></div>`;
+  await updateDetail(true);
+}
+function colorLine(l) {
+  const m = l.match(/^(\d{4}-\d\d-\d\dT[\d:.]+Z) (.*)$/);
+  let ts = '', msg = l;
+  if (m) { ts = `<span class="ts">${new Date(m[1]).toLocaleTimeString('fr-FR')}</span> `; msg = m[2]; }
+  const cls = /\b(error|err|fatal|exception|panic)\b/i.test(msg) ? 'err' : /\bwarn(ing)?\b/i.test(msg) ? 'warn' : '';
+  return ts + (cls ? `<span class="${cls}">${esc(msg)}</span>` : esc(msg));
+}
+function sparkline(values, max, color) {
+  const w = 300, h = 120, n = 40;
+  const pts = values.slice(-n);
+  if (!pts.length) return '';
+  if (pts.length === 1) pts.unshift(pts[0]);
+  const step = w / (n - 1), off = (n - pts.length) * step;
+  const coords = pts.map((v, i) => `${(off + i * step).toFixed(1)},${(h - 4 - (Math.min(v, max) / (max || 1)) * (h - 8)).toFixed(1)}`);
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    <path d="M${coords[0].split(',')[0]},${h} L${coords.join(' L')} L${w},${h} Z" fill="${color}" opacity=".15"/>
+    <polyline points="${coords.join(' ')}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+}
+async function updateDetail(first) {
+  if (!S.detail) return;
+  const { id, tab } = S.detail;
+  try {
+    if (tab === 'logs') {
+      const el = $('#logs'); if (!el) return;
+      const txt = await api('logs', id, 800);
+      el.innerHTML = txt.trim() ? txt.trimEnd().split('\n').map(colorLine).join('\n') : '<span class="ts">Aucun log pour le moment.</span>';
+      if (first || $('#follow')?.checked) el.scrollTop = el.scrollHeight;
+    } else if (tab === 'stats' && $('#chCpu')) {
+      const s = await api('stats', id);
+      hist.cpu.push(s.cpu); hist.mem.push(s.mem);
+      $('#chCpu').innerHTML = `<h4>CPU <b>${s.cpu.toFixed(1)} %</b></h4>${sparkline(hist.cpu, Math.max(100, ...hist.cpu), '#3b7bff')}`;
+      $('#chMem').innerHTML = `<h4>Mémoire <b>${bytes(s.mem)} / ${bytes(s.memLimit)}</b></h4>${sparkline(hist.mem, Math.max(...hist.mem) * 1.3, '#22c07a')}`;
+      $('#statCards').innerHTML = `<div class="card"><div class="k">Réseau reçu</div><div class="v">${bytes(s.rx)}</div></div>
+        <div class="card"><div class="k">Réseau envoyé</div><div class="v">${bytes(s.tx)}</div></div>
+        <div class="card"><div class="k">Processus</div><div class="v">${s.pids}</div></div>`;
+    }
+  } catch (e) { if (first) toast(e.message, true); }
+}
+
+// ================= Lancer une image =================
+async function runImageDialog(ref, imageId) {
+  let exposed = [];
+  try { exposed = Object.keys((await api('imageInspect', imageId)).Config?.ExposedPorts || {}).map((k) => k.split('/')[0]); } catch { /* pas grave */ }
+  const base = ref.split('/').pop().split(':')[0].replace(/[^a-zA-Z0-9_.-]/g, '');
+  const m = modal(`<header>${icon('play')}<h3>Lancer ${esc(ref)}</h3><button class="icon-btn" data-close>${icon('x')}</button></header>
+    <div class="body">
+      <div class="field"><label>Nom du conteneur (optionnel)</label><input class="input" id="rName" placeholder="${esc(base)}-1"></div>
+      <div class="field"><label>Ports (hôte → conteneur)</label><div id="rPorts" style="display:flex;flex-direction:column;gap:6px"></div><a id="addPort">+ Ajouter un port</a></div>
+      <div class="field"><label>Variables d'environnement (une par ligne, CLE=valeur)</label><textarea class="input" id="rEnv" rows="4" style="height:auto;padding:8px 10px;font-family:var(--mono)"></textarea></div>
+      <div class="err-text" id="rErr"></div>
+    </div>
+    <footer><button class="btn" data-close>Annuler</button><button class="btn primary" id="rGo">${icon('play')}Lancer</button></footer>`);
+  const addPort = (h = '', c = '') => {
+    const row = document.createElement('div'); row.className = 'port-row';
+    row.innerHTML = `<input class="input" placeholder="8080" value="${esc(h)}"> → <input class="input" placeholder="80" value="${esc(c)}"><button class="icon-btn">${icon('x')}</button>`;
+    $('button', row).onclick = () => row.remove();
+    $('#rPorts', m.el).appendChild(row);
+  };
+  exposed.length ? exposed.forEach((p) => addPort(p, p)) : addPort();
+  $('#addPort', m.el).onclick = () => addPort();
+  $('#rGo', m.el).onclick = async () => {
+    const ports = [...m.el.querySelectorAll('.port-row')].map((r) => { const [h, c] = r.querySelectorAll('input'); return { host: h.value.trim(), container: c.value.trim() }; }).filter((p) => p.host && p.container);
+    const env = $('#rEnv', m.el).value.split('\n').map((s) => s.trim()).filter((s) => s.includes('='));
+    try {
+      await api('runImage', { image: ref, name: $('#rName', m.el).value.trim() || undefined, ports, env });
+      m.close(); toast(`${ref} lancé`); go('containers');
+    } catch (e) { $('#rErr', m.el).textContent = e.message; }
+  };
+}
+
+// ================= Téléchargement d'image =================
+async function pullImage() {
+  const ref = $('#pullRef')?.value.trim();
+  if (!ref || S.pulling) return;
+  S.pulling = { ref, layers: {}, status: 'Démarrage…' };
+  drawPull();
+  const r = await quai.pull(ref);
+  S.pulling = null;
+  if (r.ok) toast(`${ref} téléchargée`); else toast(`Échec : ${r.error}`, true);
+  await refresh();
+}
+quai.onPullProgress((d) => {
+  if (!S.pulling) return;
+  if (d.id && d.progressDetail) S.pulling.layers[d.id] = `${d.status}${d.progress ? ' ' + d.progress.replace(/\[.*\]\s*/, '') : ''}`;
+  else if (d.status) S.pulling.status = d.status;
+  drawPull();
+});
+function drawPull() {
+  const box = $('#pullBox'); if (!box) return;
+  if (!S.pulling) { box.innerHTML = ''; return; }
+  const layers = Object.entries(S.pulling.layers).slice(-8);
+  box.innerHTML = `<div class="progress-box"><div style="margin-bottom:6px;display:flex;gap:8px;align-items:center">${icon('restart', 'spin')}<b>${esc(S.pulling.ref)}</b> · ${esc(S.pulling.status)}</div>
+    ${layers.map(([id, s]) => `<div class="layer"><span>${esc(id)}</span><span>${esc(s)}</span></div>`).join('')}</div>`;
+}
+
+// ================= Comptes =================
+function avatarHtml(p, size = 28) {
+  return `<span class="avatar" style="width:${size}px;height:${size}px">${p.avatar ? `<img src="${esc(p.avatar)}" alt="">` : esc(p.name[0].toUpperCase())}</span>`;
+}
+function renderAccountBtn() {
+  const p = S.account?.profile;
+  $('#btnAccount').innerHTML = p ? `${avatarHtml(p)}${esc(p.name)}` : `<span class="avatar">${icon('user')}</span>Se connecter`;
+}
+async function loadAccount() {
+  S.account = await api('getAccount');
+  renderAccountBtn();
+  if (!S.account.profile && !S.account.skipped) showLogin();
+}
+function showLogin() {
+  let el = $('.login');
+  if (!el) { el = document.createElement('div'); el.className = 'login'; document.body.appendChild(el); }
+  const conf = S.account.configured;
+  el.innerHTML = `<div class="login-card">
+    ${LOGO_IMG('logo-big')}
+    <h1>Bienvenue sur Quai</h1>
+    <p class="lead">Connecte-toi pour personnaliser ton espace,<br>ou continue sans compte.</p>
+    <button class="sso github" id="lgGithub">${BRANDS.github}Continuer avec GitHub</button>
+    <button class="sso google" id="lgGoogle">${BRANDS.google}Continuer avec Google</button>
+    <div class="or">ou avec ton compte Docker Hub</div>
+    <form id="lgDh"><input class="input" name="u" placeholder="Nom d'utilisateur Docker Hub" autocomplete="username">
+      <input class="input" name="p" type="password" placeholder="Mot de passe ou token d'accès" autocomplete="current-password">
+      <button class="sso dh" type="submit">Se connecter</button></form>
+    <div class="err-text" id="lgErr"></div>
+    ${!conf.github || !conf.google ? `<div class="note">GitHub et Google demandent une configuration unique : <a id="lgSetup">configurer</a></div>` : ''}
+    <button class="skip" id="lgSkip">Continuer sans compte →</button>
+  </div>`;
+  const err = (m) => { $('#lgErr', el).textContent = m; };
+  $('#lgSkip', el).onclick = async () => { await api('skipLogin'); el.remove(); await loadAccount(); };
+  $('#lgSetup', el)?.addEventListener('click', () => openSettings());
+  $('#lgGithub', el).onclick = () => (S.account.configured.github ? githubFlow(el) : openSettings('github'));
+  $('#lgGoogle', el).onclick = async () => {
+    if (!S.account.configured.google) return openSettings('google');
+    err(''); $('#lgGoogle', el).innerHTML = `${BRANDS.google}En attente du navigateur…`;
+    try { await api('googleLogin'); el.remove(); await loadAccount(); toast('Connecté avec Google'); }
+    catch (e) { err(e.message); $('#lgGoogle', el).innerHTML = `${BRANDS.google}Continuer avec Google`; }
+  };
+  $('#lgDh', el).onsubmit = async (e) => {
+    e.preventDefault(); err('');
+    const f = e.target;
+    try {
+      await api('loginDockerHub', { username: f.u.value.trim(), password: f.p.value });
+      f.p.value = ''; el.remove(); await loadAccount(); toast('Connecté à Docker Hub');
+    } catch (x) { err(/unauthorized|incorrect/i.test(x.message) ? 'Identifiants incorrects' : x.message); }
+  };
+}
+async function githubFlow(el) {
+  const card = $('.login-card', el);
+  let d;
+  try { d = await api('githubStart'); } catch (e) { $('#lgErr', el).textContent = e.message; return; }
+  card.innerHTML = `${LOGO_IMG('logo-big')}<h1>Connexion GitHub</h1>
+    <p class="lead">Une page GitHub vient de s'ouvrir dans ton navigateur.<br>Entre ce code :</p>
+    <div class="code-box">${esc(d.user_code)}</div>
+    <p class="note">Pas de page ? <a id="ghOpen">Ouvrir ${esc(d.verification_uri)}</a></p>
+    <div class="err-text" id="lgErr"></div>
+    <button class="skip" id="ghCancel">← Retour</button>`;
+  let stop = false, interval = (d.interval || 5) * 1000;
+  $('#ghOpen', card).onclick = () => api('openExternal', d.verification_uri);
+  $('#ghCancel', card).onclick = () => { stop = true; showLogin(); };
+  const deadline = Date.now() + d.expires_in * 1000;
+  while (!stop && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, interval));
+    if (stop) return;
+    try {
+      const r = await api('githubPoll', { device_code: d.device_code });
+      if (r.slowDown) interval += 5000;
+      if (!r.pending) { el.remove(); await loadAccount(); toast(`Connecté en tant que ${r.profile.login}`); return; }
+    } catch (e) { $('#lgErr', card).textContent = e.message; return; }
+  }
+}
+async function openSettings(focus) {
+  S.account = await api('getAccount');
+  try { S.appSettings = await api('getAppSettings'); } catch { S.appSettings = {}; }
+  const a = S.account, p = a.profile;
+  const theme = document.documentElement.dataset.theme;
+  const m = modal(`<header>${icon('settings')}<h3>Réglages</h3><button class="icon-btn" data-close>${icon('x')}</button></header>
+    <div class="body">
+      <div class="field"><label>Compte</label>
+        ${p ? `<div class="name-cell">${avatarHtml(p, 38)}
+          <div><div class="title">${esc(p.name)}</div><div class="muted">${esc({ github: 'GitHub', google: 'Google', dockerhub: 'Docker Hub' }[p.provider])} · ${esc(p.login)}</div></div>
+          <button class="btn" style="margin-left:auto" id="sLogout">Se déconnecter</button></div>`
+          : `<div class="name-cell"><span class="muted">Pas connecté.</span><button class="btn primary" style="margin-left:auto" id="sLogin">Se connecter</button></div>`}
+      </div>
+      <div class="field"><label>Apparence</label><div class="seg" style="align-self:flex-start">
+        <button data-theme-set="dark" class="${theme === 'dark' ? 'active' : ''}">${'Sombre'}</button><button data-theme-set="light" class="${theme === 'light' ? 'active' : ''}">Clair</button></div></div>
+      <div class="field"><label>Application</label>
+        <label class="toggle"><input type="checkbox" id="sAuto" ${S.appSettings?.autostart ? 'checked' : ''}><span class="sw"></span>Lancer Quai à l'ouverture de session</label>
+        <label class="toggle"><input type="checkbox" id="sTray" ${S.appSettings?.tray ? 'checked' : ''}><span class="sw"></span>Rester dans la barre système quand je ferme la fenêtre</label></div>
+      <div class="field"><label>Notifications</label><label class="toggle"><input type="checkbox" id="sNotif" ${localStorage.getItem('notif') !== 'off' ? 'checked' : ''}><span class="sw"></span>Me prévenir quand un conteneur plante ou devient « unhealthy »</label></div>
+      <div class="section-title" style="margin:8px 0 0">Connexion GitHub</div>
+      <div class="help">À faire une seule fois :<ol>
+        <li>Ouvre <a data-ext="https://github.com/settings/applications/new">github.com/settings/applications/new</a></li>
+        <li>Nom : <code>Quai</code> · Homepage URL et Redirect URI : <code>http://localhost</code></li>
+        <li>Coche <b>Enable Device Flow</b>, puis enregistre</li>
+        <li>Copie le <b>Client ID</b> ici (pas besoin de secret)</li></ol></div>
+      <div class="field"><input class="input" id="sGh" placeholder="Client ID GitHub (ex : Ov23li…)" value="${esc(a.githubClientId)}"></div>
+      <div class="section-title" style="margin:8px 0 0">Connexion Google</div>
+      <div class="help">À faire une seule fois :<ol>
+        <li>Ouvre <a data-ext="https://console.cloud.google.com/apis/credentials">console.cloud.google.com → Identifiants</a></li>
+        <li>Configure l'écran de consentement (type <b>Externe</b>, ajoute-toi comme testeur)</li>
+        <li><b>Créer des identifiants → ID client OAuth</b> → type <b>Application de bureau</b></li>
+        <li>Copie l'ID client et le code secret ici</li></ol></div>
+      <div class="field"><input class="input" id="sGid" placeholder="ID client Google (…apps.googleusercontent.com)" value="${esc(a.googleClientId)}"></div>
+      <div class="field"><input class="input" id="sGsec" type="password" placeholder="${a.hasGoogleSecret ? 'Code secret enregistré (laisser vide pour le garder)' : 'Code secret du client Google'}"></div>
+    </div>
+    <footer><button class="btn" data-close>Fermer</button><button class="btn primary" id="sSave">Enregistrer</button></footer>`, { wide: true });
+  m.el.querySelectorAll('[data-ext]').forEach((x) => x.addEventListener('click', () => api('openExternal', x.dataset.ext)));
+  m.el.querySelectorAll('[data-theme-set]').forEach((b) => b.addEventListener('click', () => {
+    setTheme(b.dataset.themeSet);
+    m.el.querySelectorAll('[data-theme-set]').forEach((x) => x.classList.toggle('active', x === b));
+  }));
+  $('#sAuto', m.el).onchange = async (e) => { S.appSettings = await api('setAppSetting', 'autostart', e.target.checked); toast(e.target.checked ? 'Quai se lancera à la connexion' : 'Démarrage automatique désactivé'); };
+  $('#sTray', m.el).onchange = async (e) => { S.appSettings = await api('setAppSetting', 'tray', e.target.checked); toast(e.target.checked ? 'Quai reste dans la barre système' : 'Fermer la fenêtre quitte Quai'); };
+  $('#sNotif', m.el).onchange = (e) => localStorage.setItem('notif', e.target.checked ? 'on' : 'off');
+  if (focus === 'github') $('#sGh', m.el).focus();
+  if (focus === 'google') $('#sGid', m.el).focus();
+  $('#sLogout', m.el)?.addEventListener('click', async () => { await api('logout'); m.close(); $('.login')?.remove(); await loadAccount(); });
+  $('#sLogin', m.el)?.addEventListener('click', async () => { m.close(); S.account = await api('getAccount'); showLogin(); });
+  $('#sSave', m.el).onclick = async () => {
+    await api('saveOAuthConfig', { githubClientId: $('#sGh', m.el).value, googleClientId: $('#sGid', m.el).value, googleClientSecret: $('#sGsec', m.el).value });
+    m.close(); toast('Réglages enregistrés');
+    S.account = await api('getAccount'); renderAccountBtn();
+    if ($('.login')) showLogin();
+  };
+}
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem('theme', t);
+  $('#btnTheme').innerHTML = icon(t === 'dark' ? 'moon' : 'sun');
+}
+
+// ================= Événements =================
+const byGroup = (g) => S.containers.filter((c) => proj(c) === g);
+document.addEventListener('click', async (e) => {
+  const nav = e.target.closest('.sidebar a[data-page]');
+  if (nav) return go(nav.dataset.page);
+  const pnav = e.target.closest('#projectNav a[data-project]');
+  if (pnav) return go('project', { project: pnav.dataset.project, projectTab: 'services' });
+  const gt = e.target.closest('[data-goto]');
+  if (gt) return go(gt.dataset.goto);
+  const t = e.target.closest('[data-action]');
+  if (!t) return;
+  const { action, id, name, group, what } = t.dataset;
+  const afterDetail = async () => { if (S.view === 'container') await renderDetail(); };
+  switch (action) {
+    case 'start': case 'stop': case 'restart': case 'pause': case 'unpause':
+      e.stopPropagation(); t.disabled = true;
+      await act(() => api(action, id), { start: 'Démarré', stop: 'Arrêté', restart: 'Redémarré', pause: 'En pause', unpause: 'Repris' }[action]);
+      await afterDetail(); break;
+    case 'remove':
+      if (await confirmBox('Supprimer le conteneur ?', `<b>${esc(name)}</b> sera arrêté et supprimé. Ses volumes nommés sont conservés.`)) {
+        await act(() => api('remove', id), 'Conteneur supprimé'); if (S.view === 'container') go('containers');
+      } break;
+    case 'terminal': act(() => api('openTerminal', id)); break;
+    case 'detail': e.stopPropagation(); openDetail(id, t.dataset.tab || 'logs'); break;
+    case 'tab': S.detail.tab = t.dataset.tab; hist.cpu = []; hist.mem = []; renderDetail(); break;
+    case 'filter': S.filter = t.dataset.f; localStorage.setItem('filter', S.filter); render(); break;
+    case 'copy-logs': navigator.clipboard.writeText($('#logs').innerText); toast('Logs copiés'); break;
+    case 'open-port': e.stopPropagation(); api('openExternal', `http://localhost:${t.dataset.port}`); break;
+    case 'open-folder': quai.openFolder(t.dataset.dir); break;
+    case 'open-project': e.stopPropagation(); go('project', { project: t.dataset.project, projectTab: t.dataset.tab || 'services' }); break;
+    case 'project-tab': S.projectTab = t.dataset.tab; clearInterval(projectLogTimer); render(); break;
+    case 'compose': e.stopPropagation(); runCompose(t.dataset.project, t.dataset.op); break;
+    case 'forget': e.stopPropagation(); await act(() => api('forgetProject', t.dataset.project), 'Projet retiré'); break;
+    case 'toggle-group':
+      if (e.target.closest('.row-actions') || e.target.closest('[data-action="open-project"]')) return;
+      S.closedGroups.has(group) ? S.closedGroups.delete(group) : S.closedGroups.add(group);
+      localStorage.setItem('closedGroups', JSON.stringify([...S.closedGroups]));
+      render(); break;
+    case 'remove-image':
+      if (await confirmBox("Supprimer l'image ?", `<b>${esc(name)}</b> sera supprimée du disque.`)) await act(() => api('removeImage', id), 'Image supprimée'); break;
+    case 'run-image': runImageDialog(t.dataset.ref, t.dataset.img); break;
+    case 'pull': pullImage(); break;
+    case 'remove-volume':
+      if (await confirmBox('Supprimer le volume ?', `<b>${esc(name)}</b> et <b>toutes ses données</b> seront supprimés définitivement.`)) await act(() => api('removeVolume', name), 'Volume supprimé'); break;
+    case 'remove-network':
+      if (await confirmBox('Supprimer le réseau ?', `<b>${esc(name)}</b> sera supprimé.`)) await act(() => api('removeNetwork', id), 'Réseau supprimé'); break;
+    case 'prune': {
+      const labels = { containers: 'tous les conteneurs arrêtés', images: 'toutes les images non utilisées par un conteneur', volumes: 'tous les volumes anonymes non utilisés', networks: 'tous les réseaux non utilisés', builder: 'tout le cache de build' };
+      if (await confirmBox('Nettoyer ?', `Cela supprimera <b>${labels[what]}</b>.`, 'Nettoyer')) {
+        const r = await act(() => api('prune', what));
+        if (r) toast(`Espace libéré : ${bytes(r.SpaceReclaimed || 0)}`);
+      } break;
+    }
+    default: break;
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.id === 'pullRef') pullImage();
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
+  if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); refresh(); toast('Actualisé'); }
+  if (mod && /^[1-5]$/.test(e.key)) { e.preventDefault(); go(['containers', 'images', 'volumes', 'networks', 'system'][e.key - 1]); }
+  if (e.key === 'Escape') { if ($('#modalRoot').innerHTML) $('#modalRoot').innerHTML = ''; else if (S.search) { $('#search').value = ''; S.search = ''; render(); } }
+});
+$('#search').addEventListener('input', (e) => {
+  S.search = e.target.value.trim().toLowerCase();
+  if (S.view === 'container' || S.view === 'system') go('containers'); else render();
+});
+$('#btnSettings').onclick = () => openSettings();
+$('#btnAccount').onclick = () => (S.account?.profile ? openSettings() : showLogin());
+$('#btnTheme').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+
+// ================= Temps réel =================
+// Chaque événement Docker (create, start, die, destroy, health_status…) rafraîchit l'affichage tout de suite,
+// quel que soit le projet ou la commande qui l'a déclenché (terminal, VS Code, docker compose, Quai…).
+let liveTimer = null;
+quai.onDockerEvent((ev) => {
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => {
+    refresh();
+    if (S.view === 'container') renderDetail();
+  }, 150);
+  if (ev.type === 'container' && ev.action === 'create' && ev.project && !S.projects[ev.project] && S.loaded) toast(`Nouveau projet détecté : ${ev.project}`);
+});
+quai.onEngineLive((live) => { S.live = live; setEngine(live); if (live) refresh(); });
+quai.onOpenProject((p) => go('project', { project: p, projectTab: 'services' }));
+
+// ================= Démarrage =================
+(async () => {
+  document.querySelectorAll('[data-icon]').forEach((el) => { el.outerHTML = icon(el.dataset.icon); });
+  setTheme(localStorage.getItem('theme') || 'dark');
+  try { [S.info, S.version] = await Promise.all([api('info'), api('version')]); } catch { /* moteur arrêté */ }
+  try { S.live = await api('engineLive'); } catch { /* ignore */ }
+  await refresh();
+  refreshStats();
+  await loadAccount();
+  setInterval(() => { if (!$('#modalRoot').innerHTML && !document.hidden) refresh(); }, 10000);
+  setInterval(refreshStats, 4000);
+  setInterval(async () => { try { S.info = await api('info'); } catch { /* ignore */ } }, 15000);
+})();

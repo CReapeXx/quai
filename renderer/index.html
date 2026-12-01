@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>Quai</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><img class="logo-img" src="../build/icons/64.png" alt=""><span>Quai</span></div>
+    <div class="search"><span data-icon="search"></span><input id="search" placeholder="Rechercher des conteneurs, images, volumes…"><kbd>Ctrl K</kbd></div>
+    <div class="top-right">
+      <button class="icon-btn" id="btnTheme" title="Thème clair / sombre"><span data-icon="moon"></span></button>
+      <button class="icon-btn" id="btnSettings" title="Réglages"><span data-icon="settings"></span></button>
+      <button class="account" id="btnAccount"></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar">
+      <a data-page="containers" class="active" title="Ctrl+1"><span data-icon="box"></span>Conteneurs<b id="countContainers"></b></a>
+      <a data-page="images" title="Ctrl+2"><span data-icon="layers"></span>Images<b id="countImages"></b></a>
+      <a data-page="volumes" title="Ctrl+3"><span data-icon="disk"></span>Volumes<b id="countVolumes"></b></a>
+      <a data-page="networks" title="Ctrl+4"><span data-icon="network"></span>Réseaux</a>
+      <a data-page="system" title="Ctrl+5"><span data-icon="gauge"></span>Système</a>
+      <div class="nav-title">Projets Compose</div>
+      <div id="projectNav"></div>
+      <div class="spacer"></div>
+      <div class="engine" id="engine"><span class="dot"></span><div><div id="engineText">Connexion au moteur…</div><div class="engine-sub" id="engineSub"></div></div></div>
+    </nav>
+    <main id="main"></main>
+  </div>
+
+  <div id="modalRoot"></div>
+  <div id="toasts"></div>
+  <script src="icons.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
