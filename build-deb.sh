@@ -5,7 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 VERSION=$(node -p "require('./package.json').version")
-[ -x node_modules/electron/dist/electron ] || npm install --no-audit --no-fund
+[ -d node_modules/electron ] || npm install --no-audit --no-fund
+# Electron ne télécharge pas toujours son binaire pendant l'installation npm : on s'en assure
+[ -x node_modules/electron/dist/electron ] || node node_modules/electron/install.js
 [ -f build/icons/512.png ] || ./node_modules/.bin/electron build/make-icon.js
 
 STAGE="dist/deb/quai_${VERSION}_amd64"

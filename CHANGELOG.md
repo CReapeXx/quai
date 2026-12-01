@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1
+
+- Correctif : la construction du paquet télécharge le binaire Electron si npm ne l'a pas fait (release automatique).
+
 ## 1.3.0
 
 - Contrôle d'accès : au premier lancement, Quai liste les projets et conteneurs déjà présents et demande lesquels partager.
