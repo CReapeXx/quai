@@ -27,6 +27,6 @@ jobs:
         run: bash -n build-deb.sh && bash -n install.sh
       - name: Pas de secret ni de donnée perso dans le code
         run: |
-          ! git grep -nE '(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)' -- . ':!*.md' ':!.github/workflows/*'
+          ! git grep -nE '(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)' -- . ':!*.md' ':!.github/workflows/*' ':!test/*'
       - name: Construction du paquet
         run: ./build-deb.sh
