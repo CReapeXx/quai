@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.1
+
+- **Cadenas toujours visible** en haut : sans code, il propose d'en créer un ; avec un code, il verrouille Quai (`Ctrl+L`).
+- **Historique des actions** (page Système et page de chaque projet) : ce que Quai a fait, et ce qui a été fait
+  **hors de Quai** (terminal, IDE…) comme un `docker compose down`, avec l'heure et le code de sortie.
+- **Ajouter un projet** : choisis le dossier d'un projet Compose pour le piloter depuis Quai, même s'il est arrêté.
+- Le bouton **Down** a une icône d'arrêt, pour ne plus le confondre avec un téléchargement.
+
 ## 1.4.0
 
 - **Mises à jour dans l'app** : Quai vérifie les nouvelles versions et propose de se mettre à jour en un clic.

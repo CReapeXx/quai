@@ -1,5 +1,5 @@
 // Quai — interface graphique locale pour le moteur Docker
-const { app, BrowserWindow, ipcMain, shell, safeStorage, session, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, safeStorage, session, powerMonitor, dialog } = require('electron');
 app.commandLine.appendSwitch('class', 'quai');
 const http = require('http');
 const path = require('path');
@@ -183,6 +183,34 @@ async function githubInfo(project) {
   return data;
 }
 
+// ================= Journal des actions =================
+// Quai note ce qu'il fait lui-même. Les arrêts / suppressions vus dans les événements Docker
+// sans action Quai correspondante sont notés « hors de Quai » (terminal, IDE, autre outil).
+const recentQuai = new Map(); // cible -> horodatage de la dernière action Quai
+function logAction(entry) {
+  const c = loadConfig();
+  c.journal = [{ t: Date.now(), ...entry }, ...(c.journal || [])].slice(0, 300);
+  saveConfig(c);
+  sendToUi('journal', true);
+}
+function quaiDid(targets, action, extra = {}) {
+  const now = Date.now();
+  for (const t of [].concat(targets)) if (t) recentQuai.set(t, now);
+  logAction({ source: 'quai', action, ...extra });
+}
+const wasQuai = (...targets) => targets.some((t) => t && Date.now() - (recentQuai.get(t) || 0) < 90000);
+async function containerMeta(id) {
+  try { const c = await docker('GET', `/containers/${enc(id)}/json`); return { name: c.Name.replace(/^\//, ''), project: c.Config.Labels?.['com.docker.compose.project'] || null }; } catch { return { name: id.slice(0, 12), project: null }; }
+}
+function wrapContainerAction(action, fn) {
+  return async (id) => {
+    await assertAllowed(id);
+    const m = await containerMeta(id);
+    quaiDid([m.name, m.project], action, { target: m.name, project: m.project });
+    return fn(id);
+  };
+}
+
 // ================= Mises à jour et nouveautés =================
 const updater = createUpdater({ currentVersion: app.getVersion(), isPackaged: app.isPackaged, onProgress: (p) => sendToUi('update-progress', p) });
 function changelogSection(version) {
@@ -200,6 +228,25 @@ function whatsNew() {
   const c = loadConfig();
   const v = app.getVersion();
   return { version: v, previous: c.lastSeenVersion || null, isNew: !!c.lastSeenVersion && c.lastSeenVersion !== v, firstRun: !c.lastSeenVersion, notes: changelogSection(v) };
+}
+
+// ================= Ajouter un projet Compose depuis un dossier =================
+const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
+async function addProject() {
+  const r = await dialog.showOpenDialog(win, { title: 'Choisis le dossier d\'un projet Docker Compose', properties: ['openDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const dir = r.filePaths[0];
+  const file = COMPOSE_FILES.map((f) => path.join(dir, f)).find((f) => fs.existsSync(f));
+  if (!file) throw new Error('Aucun fichier compose.yaml / docker-compose.yml dans ce dossier.');
+  const json = await new Promise((resolve, reject) => execFile('docker', ['compose', '-f', file, 'config', '--format', 'json'], { cwd: dir, timeout: 15000, maxBuffer: 8 * 1024 * 1024 }, (err, out, errOut) => (err ? reject(new Error((errOut || err.message).trim().split('\n').pop())) : resolve(out))));
+  const name = JSON.parse(json).name;
+  assertProject(name);
+  const c = loadConfig();
+  c.projects = { ...(c.projects || {}), [name]: { workingDir: dir, configFiles: [file] } };
+  c.access = { ...(c.access || {}), [`project:${name}`]: 'allow' };
+  saveConfig(c);
+  logAction({ source: 'quai', action: 'project-add', target: name, project: name });
+  return { name, dir };
 }
 
 // ================= Contrôle d'accès =================
@@ -277,6 +324,7 @@ function runCompose(project, action) {
     for (const f of p.configFiles) args.push('-f', f);
     args.push(...COMPOSE_ACTIONS[action]);
     const send = (line) => sendToUi('compose-output', { project, line });
+    quaiDid([project], `compose-${action}`, { project, target: project });
     send(`$ docker ${args.join(' ')}`);
     const ch = spawn('docker', args, { cwd: p.workingDir, env: { ...process.env, COMPOSE_ANSI: 'never', COMPOSE_PROGRESS: 'plain' } });
     let buf = '';
@@ -296,8 +344,8 @@ ipcMain.handle('openFolder', (_e, dir) => {
 const handlers = {
   // ---------- Verrou ----------
   lockStatus: () => security.status(),
-  unlock: (code) => security.unlock(code),
-  lockNow: () => security.lockNow(),
+  unlock: (code) => { try { return security.unlock(code); } catch (e) { logAction({ source: 'quai', action: 'unlock-failed' }); throw e; } },
+  lockNow: () => { const r = security.lockNow(); if (r) logAction({ source: 'quai', action: 'app-lock' }); return r; },
   lockSet: ({ current, next, idleMinutes }) => security.setCode(current, next, idleMinutes),
   lockRemove: (current) => security.removeCode(current),
   lockIdle: (minutes) => security.setIdle(minutes),
@@ -331,6 +379,7 @@ const handlers = {
   accessItems,
   pendingAccess: async () => (await accessItems()).filter((i) => !i.decision && !i.gone),
   setAccess: (decisions) => {
+    for (const [k, v] of Object.entries(decisions)) logAction({ source: 'quai', action: v === 'lock' ? 'access-lock' : 'access-allow', target: k.split(':').slice(1).join(':') });
     const c = loadConfig();
     c.access = { ...(c.access || {}) };
     for (const [k, v] of Object.entries(decisions)) {
@@ -366,12 +415,18 @@ const handlers = {
   },
   imageInspect: (id) => assertId(id, 'Image') && docker('GET', `/images/${enc(id)}/json`),
   inspect: (id) => assertAllowed(id),
-  start: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/start`); },
-  stop: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/stop`); },
-  restart: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/restart`); },
-  pause: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/pause`); },
-  unpause: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/unpause`); },
-  remove: async (id) => { await assertAllowed(id); return docker('DELETE', `/containers/${enc(id)}?force=1&v=0`); },
+  start: wrapContainerAction('start', (id) => docker('POST', `/containers/${enc(id)}/start`)),
+  stop: wrapContainerAction('stop', (id) => docker('POST', `/containers/${enc(id)}/stop`)),
+  restart: wrapContainerAction('restart', (id) => docker('POST', `/containers/${enc(id)}/restart`)),
+  pause: wrapContainerAction('pause', (id) => docker('POST', `/containers/${enc(id)}/pause`)),
+  unpause: wrapContainerAction('unpause', (id) => docker('POST', `/containers/${enc(id)}/unpause`)),
+  remove: wrapContainerAction('remove', (id) => docker('DELETE', `/containers/${enc(id)}?force=1&v=0`)),
+  journal: () => {
+    const map = accessMap();
+    return (loadConfig().journal || []).filter((e) => !e.project || map[`project:${e.project}`] === 'allow').slice(0, 100);
+  },
+  clearJournal: () => { const c = loadConfig(); c.journal = []; saveConfig(c); return true; },
+  addProject: () => addProject(),
   logs: async (id, tail = 500) => {
     await assertAllowed(id);
     const r = await dockerRaw('GET', `/containers/${enc(id)}/logs?stdout=1&stderr=1&timestamps=1&tail=${Number(tail)}`);
@@ -428,6 +483,7 @@ const handlers = {
   },
 
   prune: async (what) => {
+    quaiDid([], `prune-${what}`, { target: what });
     // Conteneurs, volumes et réseaux : on supprime un par un, uniquement ce qui est autorisé
     if (what === 'containers') {
       let freed = 0;
@@ -660,6 +716,16 @@ function watchEvents() {
           const decision = accessMap()[key];
           if (decision === 'lock') continue; // verrouillé : Quai ne voit rien
           if (!decision) { sendToUi('access-pending', { key }); continue; }
+        }
+        if (ev.Type === 'container' && ['die', 'destroy', 'create'].includes(ev.Action)) {
+          const a = ev.Actor?.Attributes || {};
+          const proj = a['com.docker.compose.project'] || null;
+          if (!proj || accessMap()[`project:${proj}`] === 'allow') {
+            const external = !wasQuai(a.name, proj);
+            if (external || ev.Action !== 'create') {
+              logAction({ source: external ? 'external' : 'quai-effect', action: `event-${ev.Action}`, target: a.name, project: proj, exitCode: a.exitCode != null ? Number(a.exitCode) : undefined });
+            }
+          }
         }
         sendToUi('docker-event', { type: ev.Type, action: ev.Action, name: ev.Actor?.Attributes?.name, project: ev.Actor?.Attributes?.['com.docker.compose.project'] });
         scheduleTrayUpdate();

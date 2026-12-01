@@ -113,6 +113,7 @@ async function refresh() {
     if (S.view === 'networks') S.networks = await api('networks');
     if (S.view === 'system' || S.view === 'volumes') S.df = await api('df');
     if (S.view === 'access') S.access = await api('accessItems');
+    if (S.view === 'system' || S.view === 'project') await loadJournal();
     checkPending();
     loadGitAll();
     setEngine(true);
@@ -260,7 +261,7 @@ function projectActions(p, cs) {
       : `<button class="icon-btn go" data-action="compose" data-project="${esc(p)}" data-op="up" title="docker compose up -d">${icon('play')}</button>`}
     <button class="icon-btn" data-action="compose" data-project="${esc(p)}" data-op="restart" title="docker compose restart">${icon('restart')}</button>
     <button class="icon-btn" data-action="open-project" data-project="${esc(p)}" data-tab="logs" title="Logs du projet">${icon('logs')}</button>
-    <button class="icon-btn del" data-action="compose" data-project="${esc(p)}" data-op="down" title="docker compose down">${icon('down')}</button>
+    <button class="icon-btn del" data-action="compose" data-project="${esc(p)}" data-op="down" title="Down : arrête et supprime les conteneurs (docker compose down)">${icon('power')}</button>
   </div>`;
 }
 const TABLE_HEAD = '<colgroup><col style="width:25%"><col style="width:16%"><col style="width:17%"><col style="width:14%"><col style="width:10%"><col style="width:12%"><col style="width:168px"></colgroup><thead><tr><th>Nom</th><th>Image</th><th>Statut</th><th>Ports</th><th>CPU</th><th>Mémoire</th><th style="text-align:right">Actions</th></tr></thead>';
@@ -274,7 +275,7 @@ function pageContainers() {
   // « En erreur » = vrais plantages (un arrêt normal donne 0, 130, 137 ou 143)
   const failing = S.containers.filter((c) => { const s = cstate(c); return s.cls === 'bad' && ![0, 130, 137, 143].includes(s.code); }).length;
   const projNames = allProjectNames();
-  const top = head('Conteneurs', 'Tout ce qui tourne (ou pas) sur ton moteur Docker.', `<button class="btn" data-action="prune" data-what="containers">${icon('broom')}Nettoyer les arrêtés</button>`)
+  const top = head('Conteneurs', 'Tout ce qui tourne (ou pas) sur ton moteur Docker.', `<button class="btn" data-action="add-project">${icon('plus')}Ajouter un projet</button><button class="btn" data-action="prune" data-what="containers">${icon('broom')}Nettoyer les arrêtés</button>`)
     + `<div class="cards">
       <div class="card accent"><div class="k">${icon('play')}En cours</div><div class="v">${running}<small>/ ${S.containers.length}</small></div></div>
       <div class="card"><div class="k">${icon('alert')}En erreur</div><div class="v" style="color:${failing ? 'var(--red)' : 'inherit'}">${failing}</div></div>
@@ -325,7 +326,7 @@ function pageProject() {
         ${running === cs.length && cs.length ? btn('stop', 'stop', 'Stop') : btn('up', 'play', 'Up', 'green')}
         ${btn('restart', 'restart', 'Restart')}
         ${btn('build', 'hammer', 'Rebuild')}
-        ${btn('down', 'down', 'Down', 'danger')}
+        ${btn('down', 'power', 'Down', 'danger')}
       </div></div>
     ${gitCard(p)}
     <div class="tabs">${[['services', 'box', `Services (${cs.length})`], ['logs', 'logs', 'Logs']].map(([k, ic, l]) => `<button data-action="project-tab" data-tab="${k}" class="${S.projectTab === k ? 'active' : ''}">${icon(ic)}${l}</button>`).join('')}</div>`;
@@ -334,8 +335,10 @@ function pageProject() {
       <div class="grow"></div>${cs.map((c) => `<span class="svc-chip" style="--c:${svcColor(svc(c))}">${esc(svc(c))}</span>`).join('')}
       <button class="btn" data-action="copy-logs">${icon('copy')}Copier</button></div><div class="logs" id="logs">Chargement…</div>`;
   }
-  if (!cs.length) return html + empty('down', 'Projet arrêté (down)', info ? 'Les conteneurs ont été supprimés. Clique sur <b>Up</b> pour les recréer.' : 'Aucun conteneur.');
-  return html + `<div class="table-wrap"><table class="table fixed">${TABLE_HEAD}<tbody>${cs.map((c) => containerRow(c)).join('')}</tbody></table></div>`;
+  const recent = (S.journal || []).filter((e) => e.project === p || e.target === p).slice(0, 6);
+  const journal = `<div class="section-title">${icon('history')} Dernières actions sur ce projet</div>${journalHtml(recent, { compact: true })}`;
+  if (!cs.length) return html + empty('power', 'Projet arrêté (down)', info ? 'Les conteneurs ont été supprimés. Clique sur <b>Up</b> pour les recréer.' : 'Aucun conteneur.') + journal;
+  return html + `<div class="table-wrap"><table class="table fixed">${TABLE_HEAD}<tbody>${cs.map((c) => containerRow(c)).join('')}</tbody></table></div>` + journal;
 }
 let projectLogTimer = null;
 function startProjectLogs() {
@@ -442,6 +445,28 @@ function pageNetworks() {
   return html + '</tbody></table></div>';
 }
 
+// ================= Historique des actions =================
+const JOURNAL_LABELS = {
+  start: 'Démarré', stop: 'Arrêté', restart: 'Redémarré', pause: 'Mis en pause', unpause: 'Repris', remove: 'Supprimé',
+  'compose-up': 'docker compose up', 'compose-build': 'docker compose up --build', 'compose-stop': 'docker compose stop',
+  'compose-restart': 'docker compose restart', 'compose-down': 'docker compose down', 'compose-pull': 'docker compose pull',
+  'event-die': 'Conteneur arrêté', 'event-destroy': 'Conteneur supprimé', 'event-create': 'Conteneur créé',
+  'access-lock': 'Verrouillé dans Accès', 'access-allow': 'Partagé dans Accès', 'project-add': 'Projet ajouté',
+  'app-lock': 'Quai verrouillé', 'unlock-failed': 'Code incorrect saisi',
+};
+function journalHtml(entries, { compact = false } = {}) {
+  if (!entries?.length) return `<div class="empty small">${icon('history')}<div>Aucune action enregistrée pour l'instant.</div></div>`;
+  return `<div class="journal ${compact ? 'compact' : ''}">${entries.map((e) => {
+    const label = JOURNAL_LABELS[e.action] || (e.action.startsWith('prune-') ? `Nettoyage : ${e.action.slice(6)}` : e.action);
+    const src = e.source === 'external' ? '<span class="badge warn-badge">Hors de Quai</span>' : e.source === 'quai-effect' ? '<span class="badge grey">effet de Quai</span>' : '<span class="badge">Quai</span>';
+    const bad = /destroy|down|remove|die|lock|failed/.test(e.action);
+    return `<div class="j-row"><span class="j-time">${new Date(e.t).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+      <span class="j-dot ${bad ? 'bad' : ''}"></span><span class="j-text"><b>${esc(label)}</b>${e.target ? ` · <span class="mono">${esc(e.target)}</span>` : ''}${e.exitCode != null && e.action === 'event-die' ? ` <span class="muted">(code ${e.exitCode})</span>` : ''}</span>${src}</div>`;
+  }).join('')}</div>`;
+}
+async function loadJournal() { try { S.journal = await api('journal'); } catch { S.journal = []; } }
+quai.onJournal(() => { if (S.view === 'system' || S.view === 'project') loadJournal().then(() => { if (S.view === 'system' || (S.view === 'project' && S.projectTab !== 'logs')) render(); }); });
+
 // ================= Page Système =================
 function pageSystem() {
   const i = S.info || {}, v = S.version || {}, df = S.df || {};
@@ -462,7 +487,10 @@ function pageSystem() {
       <div class="k">Socket</div><div class="v mono">/var/run/docker.sock</div>
     </div>
     <div class="section-title">Espace disque · ${bytes(total)}</div>
-    <div class="cards">${card('Images', 'layers', imgSize, 'images')}${card('Conteneurs', 'box', ctrSize, 'containers')}${card('Volumes', 'disk', volSize, 'volumes')}${card('Cache de build', 'hammer', cache, 'builder')}</div>`;
+    <div class="cards">${card('Images', 'layers', imgSize, 'images')}${card('Conteneurs', 'box', ctrSize, 'containers')}${card('Volumes', 'disk', volSize, 'volumes')}${card('Cache de build', 'hammer', cache, 'builder')}</div>
+    <div class="section-title j-head">${icon('history')} Historique des actions <button class="btn" data-action="clear-journal">Vider</button></div>
+    <p class="muted" style="margin:-4px 0 10px">Ce que Quai a fait, et ce qui a été fait <b>hors de Quai</b> (terminal, IDE…) pendant qu'il tournait.</p>
+    ${journalHtml(S.journal)}`;
 }
 
 // ================= Détail d'un conteneur =================
@@ -800,6 +828,12 @@ document.addEventListener('click', async (e) => {
     case 'open-port': e.stopPropagation(); api('openExternal', `http://localhost:${t.dataset.port}`); break;
     case 'open-folder': quai.openFolder(t.dataset.dir); break;
     case 'open-url': e.stopPropagation(); api('openExternal', t.dataset.url); break;
+    case 'add-project': {
+      try { const r = await api('addProject'); if (r) { toast(`Projet ${r.name} ajouté`); await refresh(); go('project', { project: r.name, projectTab: 'services' }); } }
+      catch (x) { toast(x.message, true); }
+      break;
+    }
+    case 'clear-journal': if (await confirmBox("Vider l'historique ?", "L'historique des actions sera effacé.", 'Vider')) { await api('clearJournal'); S.journal = []; render(); } break;
     case 'github-connect': S.account = await api('getAccount'); showLogin(); break;
     case 'open-project': e.stopPropagation(); go('project', { project: t.dataset.project, projectTab: t.dataset.tab || 'services' }); break;
     case 'project-tab': S.projectTab = t.dataset.tab; clearInterval(projectLogTimer); render(); break;
@@ -832,7 +866,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'pullRef') pullImage();
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
-  if (mod && e.key.toLowerCase() === 'l' && S.lock?.enabled) { e.preventDefault(); api('lockNow'); }
+  if (mod && e.key.toLowerCase() === 'l') { e.preventDefault(); lockOrSetup(); }
   if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); refresh(); toast('Actualisé'); }
   if (mod && /^[1-6]$/.test(e.key)) { e.preventDefault(); go(['containers', 'images', 'volumes', 'networks', 'system', 'access'][e.key - 1]); }
   if (e.key === 'Escape') { if ($('#modalRoot').innerHTML) $('#modalRoot').innerHTML = ''; else if (S.search) { $('#search').value = ''; S.search = ''; render(); } }
@@ -842,7 +876,7 @@ $('#search').addEventListener('input', (e) => {
   if (S.view === 'container' || S.view === 'system') go('containers'); else render();
 });
 $('#btnSettings').onclick = () => openSettings();
-$('#btnLock').onclick = () => api('lockNow');
+$('#btnLock').onclick = () => lockOrSetup();
 $('#verBadge').onclick = () => (updateInfo?.available ? showUpdate() : showWhatsNew(true));
 $('#btnAccount').onclick = () => (S.account?.profile ? openSettings() : showLogin());
 $('#btnTheme').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
@@ -1090,7 +1124,34 @@ async function showLockScreen() {
 }
 quai.onLocked(() => { clearInterval(detailTimer); clearInterval(projectLogTimer); $('#main').innerHTML = ''; showLockScreen(); });
 async function refreshLockButton() {
-  try { const st = await api('lockStatus'); $('#btnLock').hidden = !st.enabled; S.lock = st; } catch { /* ignore */ }
+  try {
+    const st = await api('lockStatus'); S.lock = st;
+    $('#btnLock').title = st.enabled ? 'Verrouiller Quai (Ctrl+L)' : 'Protéger Quai par un code';
+    $('#btnLock').classList.toggle('lock-off', !st.enabled);
+  } catch { /* ignore */ }
+}
+function lockOrSetup() { if (S.lock?.enabled) api('lockNow'); else showLockSetup(); }
+function showLockSetup() {
+  const opts = [[5, '5 min'], [15, '15 min'], [30, '30 min'], [60, '1 h'], [0, 'Jamais']].map(([v, l]) => `<option value="${v}" ${v === 15 ? 'selected' : ''}>${l}</option>`).join('');
+  const m = modal(`<header>${icon('lock')}<h3>Protéger Quai par un code</h3><button class="icon-btn" data-close>${icon('x')}</button></header>
+    <div class="body">
+      <div class="help">Sans ce code, personne ne pourra utiliser Quai sur ta session : listes, logs et actions sont bloqués.
+        Quai se verrouille aussi à la mise en veille, quand tu verrouilles l'écran et après une période d'inactivité.</div>
+      <div class="sec-grid"><input class="input" type="password" id="lsA" placeholder="Code (4 caractères min.)" autocomplete="off">
+        <input class="input" type="password" id="lsB" placeholder="Confirme le code" autocomplete="off"></div>
+      <div class="field"><label>Verrouillage auto après</label><select class="input" id="lsIdle" style="width:auto">${opts}</select></div>
+      <div class="err-text" id="lsErr"></div>
+    </div>
+    <footer><button class="btn" data-close>Annuler</button><button class="btn primary" id="lsGo">${icon('lock')}Protéger et verrouiller</button></footer>`);
+  $('#lsA', m.el).focus();
+  $('#lsGo', m.el).onclick = async () => {
+    const a = $('#lsA', m.el).value, b = $('#lsB', m.el).value;
+    if (a !== b) { $('#lsErr', m.el).textContent = 'Les deux codes ne sont pas identiques.'; return; }
+    try {
+      await api('lockSet', { current: '', next: a, idleMinutes: Number($('#lsIdle', m.el).value) });
+      m.close(); await refreshLockButton(); toast('Code enregistré : Quai se verrouille'); setTimeout(() => api('lockNow'), 600);
+    } catch (e) { $('#lsErr', m.el).textContent = e.message; }
+  };
 }
 function securitySection() {
   const st = S.lock || {};
