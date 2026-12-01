@@ -9,6 +9,9 @@ BASE="https://github.com/${REPO}/releases/latest/download"
 # Clé publique de signature des releases (Ed25519). Remplie par scripts/new-signing-key.sh.
 # Si elle est présente, la liste SHA256SUMS doit être signée par la clé privée correspondante.
 QUAI_PUBKEY="$(cat <<'PUBKEY'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAEipv32/CjyWZlng2tjeAuL0smjmmId1CQiVVgVmbhMI=
+-----END PUBLIC KEY-----
 PUBKEY
 )"
 
