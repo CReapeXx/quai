@@ -9,7 +9,7 @@
 <body>
   <header class="topbar">
     <div class="brand"><img class="logo-img" src="../build/icons/64.png" alt=""><span>Quai</span><button class="ver" id="verBadge" title="Quoi de neuf ?"></button></div>
-    <div class="search"><span data-icon="search"></span><input id="search" placeholder="Rechercher des conteneurs, images, volumes…"><kbd>Ctrl K</kbd></div>
+    <div class="search"><span data-icon="search"></span><input id="search" placeholder="Filtrer cette page…  ( / )"><button class="kbd-btn" id="btnPalette" title="Palette de commandes"><kbd>Ctrl K</kbd></button></div>
     <div class="top-right">
       <button class="icon-btn" id="btnLock" title="Verrouiller Quai (Ctrl+L)"><span data-icon="lock"></span></button>
       <button class="icon-btn" id="btnTheme" title="Thème clair / sombre"><span data-icon="moon"></span></button>
@@ -20,15 +20,19 @@
 
   <div class="layout">
     <nav class="sidebar">
-      <a data-page="containers" class="active" title="Ctrl+1"><span data-icon="box"></span>Conteneurs<b id="countContainers"></b></a>
-      <a data-page="images" title="Ctrl+2"><span data-icon="layers"></span>Images<b id="countImages"></b></a>
-      <a data-page="volumes" title="Ctrl+3"><span data-icon="disk"></span>Volumes<b id="countVolumes"></b></a>
-      <a data-page="networks" title="Ctrl+4"><span data-icon="network"></span>Réseaux</a>
-      <a data-page="system" title="Ctrl+5"><span data-icon="gauge"></span>Système</a>
-      <a data-page="access" title="Ctrl+6"><span data-icon="shield"></span>Accès<b id="countLocked"></b></a>
+      <div class="nav-title">Docker</div>
+      <a data-page="containers" class="active" title="Conteneurs · Ctrl+1"><span data-icon="box"></span><em>Conteneurs</em><b id="countContainers"></b></a>
+      <a data-page="images" title="Images · Ctrl+2"><span data-icon="layers"></span><em>Images</em><b id="countImages"></b></a>
+      <a data-page="volumes" title="Volumes · Ctrl+3"><span data-icon="disk"></span><em>Volumes</em><b id="countVolumes"></b></a>
+      <a data-page="networks" title="Réseaux · Ctrl+4"><span data-icon="network"></span><em>Réseaux</em></a>
+      <div class="nav-title">Suivi</div>
+      <a data-page="stats" title="Statistiques · Ctrl+5"><span data-icon="chart"></span><em>Statistiques</em></a>
+      <a data-page="system" title="Système · Ctrl+6"><span data-icon="gauge"></span><em>Système</em></a>
+      <a data-page="access" title="Accès · Ctrl+7"><span data-icon="shield"></span><em>Accès</em><b id="countLocked"></b></a>
       <div class="nav-title">Projets Compose</div>
       <div id="projectNav"></div>
       <div class="spacer"></div>
+      <button class="collapse-btn" id="btnCollapse" title="Réduire la barre latérale"><span data-icon="sidebar"></span></button>
       <div class="engine" id="engine"><span class="dot"></span><div><div id="engineText">Connexion au moteur…</div><div class="engine-sub" id="engineSub"></div></div></div>
     </nav>
     <div class="main-col"><div id="pendingBar"></div><main id="main"></main></div>
@@ -37,6 +41,7 @@
   <div id="modalRoot"></div>
   <div id="toasts"></div>
   <script src="icons.js"></script>
+  <script src="charts.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.6.0
+
+- **Page Statistiques** : CPU et mémoire de chaque conteneur dans le temps (15 min, 1 h, 6 h, 24 h), filtre par projet,
+  tuiles de synthèse (CPU de la machine, mémoire, plantages sur 24 h), courbes avec infobulle au survol
+  et tableau détaillé (actuel, moyenne, pic). Relevé toutes les 10 s, gardé 24 h **uniquement sur ta machine**.
+- **Mini-courbe CPU** (15 dernières minutes) dans la liste des conteneurs.
+- **Palette de commandes** (`Ctrl+K`) : aller à une page, un projet, un conteneur, ou lancer une action
+  (Up, Stop, Restart, verrouiller, thème, mises à jour…) au clavier. `/` filtre la page affichée.
+- **Barre latérale** réorganisée (Docker, Suivi, Projets) et **réductible** en icônes.
+- Chargement plus doux (squelettes), navigation au clavier visible, finitions visuelles.
+
 ## 1.5.1
 
 - Le badge de version vérifie GitHub à chaque clic : s'il y a une mise à jour, la fenêtre **Mettre à jour** s'ouvre

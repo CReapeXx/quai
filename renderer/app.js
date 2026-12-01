@@ -115,6 +115,8 @@ async function refresh() {
     if (S.view === 'access') S.access = await api('accessItems');
     if (S.view === 'system' || S.view === 'project') await loadJournal();
     if (S.view === 'system') S.secReport = await api('securityReport').catch(() => null);
+    if (S.view === 'stats') { await loadJournal(); await loadStats(); }
+    if (S.view === 'containers' || S.view === 'project') loadSparks();
     checkPending();
     loadGitAll();
     setEngine(true);
@@ -183,9 +185,11 @@ function render() {
   if (S.view === 'container') return;
   const main = $('#main');
   const scroll = main.scrollTop;
-  const pages = { containers: pageContainers, images: pageImages, volumes: pageVolumes, networks: pageNetworks, system: pageSystem, project: pageProject, access: pageAccess };
+  const pages = { containers: pageContainers, images: pageImages, volumes: pageVolumes, networks: pageNetworks, system: pageSystem, project: pageProject, access: pageAccess, stats: pageStats };
+  CHARTS.clear();
   main.innerHTML = (pages[S.view] || pageContainers)();
   main.scrollTop = scroll;
+  drawCharts();
   if (S.view === 'images') drawPull();
   if (S.view === 'project' && S.projectTab === 'logs') startProjectLogs();
 }
@@ -199,7 +203,7 @@ function renderProjectNav() {
   const colors = { ok: 'var(--green)', bad: 'var(--red)', warn: 'var(--amber)', idle: 'var(--dim)' };
   $('#projectNav').innerHTML = names.length ? names.map((p) => {
     const st = groupState(S.containers.filter((c) => proj(c) === p));
-    return `<a data-project="${esc(p)}" class="${S.view === 'project' && S.project === p ? 'active' : ''}" title="${esc(st.label)}"><span class="pdot" style="background:${colors[st.cls.split(' ')[0]]}"></span>${esc(p)}</a>`;
+    return `<a data-project="${esc(p)}" class="${S.view === 'project' && S.project === p ? 'active' : ''}" title="${esc(p)} · ${esc(st.label)}"><span class="pdot" style="background:${colors[st.cls.split(' ')[0]]}"></span><em>${esc(p)}</em></a>`;
   }).join('') : '<div class="empty-nav">Aucun projet</div>';
 }
 
@@ -213,7 +217,8 @@ function meterMem(s) { return `<div class="meter mem"><span>${bytes(s.mem)}</spa
 function statCell(c, kind) {
   if (c.State !== 'running') return '<span class="muted">—</span>';
   const s = S.stats[c.Id];
-  return `<span data-stat="${kind}" data-id="${c.Id}">${s ? (kind === 'cpu' ? meterCpu(s) : meterMem(s)) : '<span class="muted">…</span>'}</span>`;
+  const spark = kind === 'cpu' ? `<span class="spark-cell" data-spark="${esc(cname(c))}" title="CPU sur 15 min">${sparkHtml(S.spark[cname(c)], 'var(--accent-hover)')}</span>` : '';
+  return `<div class="stat-cell"><span data-stat="${kind}" data-id="${c.Id}">${s ? (kind === 'cpu' ? meterCpu(s) : meterMem(s)) : '<span class="muted">…</span>'}</span>${spark}</div>`;
 }
 function portsHtml(c) {
   const seen = new Set();
@@ -444,6 +449,153 @@ function pageNetworks() {
       <td><div class="row-actions">${builtin.includes(n.Name) ? '' : `<button class="icon-btn del" data-action="remove-network" data-id="${n.Id}" data-name="${esc(n.Name)}" title="Supprimer">${icon('trash')}</button>`}</div></td></tr>`;
   }
   return html + '</tbody></table></div>';
+}
+
+// ================= Statistiques =================
+S.statsRange = Number(localStorage.getItem('statsRange')) || 3600000;
+S.statsProject = 'all';
+S.spark = {};
+const fmtPct = (v, axis) => `${axis ? Math.round(v) : v.toFixed(1)} %`;
+const fmtMem = (v, axis) => (axis && v === 0 ? '0' : bytes(v));
+async function loadStats() { try { S.statsData = await api('statsHistory', S.statsRange); } catch { S.statsData = null; } }
+let sparkAt = 0;
+async function loadSparks() {
+  if (Date.now() - sparkAt < 20000) return;
+  sparkAt = Date.now();
+  try {
+    const d = await api('statsHistory', 15 * 60 * 1000);
+    S.spark = Object.fromEntries(d.series.map((x) => [x.name, x.pts.map((p) => [p[0], p[1]])]));
+    document.querySelectorAll('[data-spark]').forEach((el) => { el.innerHTML = sparkHtml(S.spark[el.dataset.spark], 'var(--accent-hover)'); });
+  } catch { /* ignore */ }
+}
+// Couleurs : les 7 conteneurs les plus gourmands (mémoire moyenne) gardent chacun une couleur fixe,
+// attribuée par ordre alphabétique ; le reste est regroupé en « Autres » (gris neutre).
+function statsSeries(series) {
+  const sorted = [...series].sort((a, b) => b.mem.avg - a.mem.avg);
+  const keep = sorted.length > 8 ? sorted.slice(0, 7) : sorted;
+  const rest = sorted.length > 8 ? sorted.slice(7) : [];
+  const named = [...keep].sort((a, b) => a.name.localeCompare(b.name)).map((x, i) => ({ ...x, slot: i }));
+  return { named, rest };
+}
+// Nom affiché : le service, précisé par le projet quand deux projets ont un service du même nom
+function seriesLabel(x, all) {
+  if (!x.service) return x.name;
+  return all.filter((y) => y.service === x.service).length > 1 ? `${x.service} · ${x.project}` : x.service;
+}
+function toChart(list, rest, idx, bucket) {
+  const everyone = [...list, ...rest];
+  const out = list.map((x) => ({ key: x.name, label: seriesLabel(x, everyone), slot: x.slot, pts: x.pts.map((p) => [p[0], p[idx]]) }));
+  if (rest.length) {
+    const sum = new Map();
+    for (const x of rest) for (const p of x.pts) { const k = Math.round(p[0] / bucket) * bucket; sum.set(k, (sum.get(k) || 0) + p[idx]); }
+    out.push({ key: '__other', label: `Autres (${rest.length})`, slot: -1, pts: [...sum].sort((a, b) => a[0] - b[0]) });
+  }
+  return out;
+}
+function pageStats() {
+  const d = S.statsData;
+  const ranges = [[15 * 60e3, '15 min'], [3600e3, '1 h'], [6 * 3600e3, '6 h'], [24 * 3600e3, '24 h']];
+  const projects = [...new Set((d?.series || []).map((x) => x.project).filter(Boolean))].sort();
+  const filters = `<div class="toolbar stats-filters"><div class="seg">${ranges.map(([v, l]) => `<button data-action="stats-range" data-v="${v}" class="${S.statsRange === v ? 'active' : ''}">${l}</button>`).join('')}</div>
+    <select class="input" id="statsProject"><option value="all">Tous les projets</option>${projects.map((p) => `<option value="${esc(p)}" ${S.statsProject === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}<option value="__solo" ${S.statsProject === '__solo' ? 'selected' : ''}>Conteneurs isolés</option></select>
+    <div class="grow"></div><span class="muted">Relevé toutes les 10 s · gardé 24 h sur cette machine</span></div>`;
+  const top = head('Statistiques', 'Consommation CPU et mémoire de tes conteneurs dans le temps.') + filters;
+  if (!d) return top + '<div class="skeleton-cards"><div></div><div></div><div></div><div></div></div><div class="skeleton-chart"></div>';
+  let series = d.series.filter((x) => matches(x.name, x.project, x.service));
+  if (S.statsProject === '__solo') series = series.filter((x) => !x.project);
+  else if (S.statsProject !== 'all') series = series.filter((x) => x.project === S.statsProject);
+  if (!series.length) return top + empty('chart', 'Pas encore de mesures', 'Quai relève le CPU et la mémoire des conteneurs <b>en cours</b> toutes les 10 secondes. Démarre un conteneur : les courbes arrivent tout de suite.');
+
+  const live = series.filter((x) => d.to - x.last < 30000);
+  const ncpu = S.info?.NCPU || 1, memTotal = S.info?.MemTotal || 0;
+  const cpuNow = live.reduce((a, x) => a + x.cpu.now, 0), memNow = live.reduce((a, x) => a + x.mem.now, 0);
+  const crashes = (S.journal || []).filter((e) => e.action === 'event-die' && e.exitCode != null && ![0, 130, 137, 143].includes(e.exitCode) && Date.now() - e.t < 24 * 3600e3).length;
+  const peak = [...series].sort((a, b) => b.cpu.max - a.cpu.max)[0];
+  const tiles = `<div class="cards">
+    <div class="card"><div class="k">${icon('cpu')}CPU de la machine</div><div class="v">${live.length ? `${(cpuNow / ncpu).toFixed(1)} %<small>sur ${ncpu} cœurs</small>` : '—<small>aucun conteneur en cours</small>'}</div></div>
+    <div class="card"><div class="k">${icon('memory')}Mémoire utilisée</div><div class="v">${live.length ? `${bytes(memNow)}<small>${memTotal ? `${((memNow / memTotal) * 100).toFixed(1)} % de ${bytes(memTotal)}` : ''}</small>` : '—'}</div></div>
+    <div class="card"><div class="k">${icon('play')}Conteneurs mesurés</div><div class="v">${live.length}<small>/ ${series.length} sur la période</small></div></div>
+    <div class="card"><div class="k">${icon('alert')}Plantages (24 h)</div><div class="v" style="color:${crashes ? 'var(--red)' : 'inherit'}">${crashes}</div></div>
+  </div>`;
+
+  const { named, rest } = statsSeries(series);
+  const gap = Math.max(d.bucket, d.every) * 3;
+  const cpuChart = lineChartHtml('chCpuAll', { series: toChart(named, rest, 1, d.bucket), from: d.from, to: d.to, fmt: fmtPct, gap, minMax: 5, height: 230, aria: 'CPU par conteneur' });
+  const memChart = lineChartHtml('chMemAll', { series: toChart(named, rest, 2, d.bucket), from: d.from, to: d.to, fmt: fmtMem, gap, minMax: 1024 * 1024, height: 230, aria: 'Mémoire par conteneur' });
+  const slotOf = Object.fromEntries(named.map((x) => [x.name, x.slot]));
+  const rows = [...series].sort((a, b) => b.cpu.avg - a.cpu.avg).map((x) => `<tr>
+    <td><div class="name-cell"><span class="swatch" style="background:${seriesColor(slotOf[x.name] ?? -1)}"></span><div style="min-width:0"><div class="title">${esc(seriesLabel(x, series))}</div><div class="sub">${x.project ? esc(x.project) : 'conteneur isolé'}${d.to - x.last < 30000 ? '' : ' · arrêté'}</div></div></div></td>
+    <td class="num">${fmtPct(x.cpu.now)}</td><td class="num muted">${fmtPct(x.cpu.avg)}</td><td class="num muted">${fmtPct(x.cpu.max)}</td>
+    <td class="num">${bytes(x.mem.now)}</td><td class="num muted">${bytes(x.mem.avg)}</td><td class="num muted">${bytes(x.mem.max)}</td></tr>`).join('');
+  return top + tiles + `
+    <div class="chart-card"><div class="chart-head"><h3>${icon('cpu')}CPU par conteneur</h3><span class="muted">100 % = un cœur entier${peak ? ` · pic : <b>${esc(seriesLabel(peak, series))}</b> ${fmtPct(peak.cpu.max)}` : ''}</span></div>${cpuChart}</div>
+    <div class="chart-card"><div class="chart-head"><h3>${icon('memory')}Mémoire par conteneur</h3><span class="muted">Mémoire réellement utilisée (hors cache)</span></div>${memChart}</div>
+    <div class="section-title">Détail par conteneur</div>
+    <div class="table-wrap"><table class="table stats-table"><thead><tr><th>Conteneur</th><th class="num">CPU maintenant</th><th class="num">CPU moyen</th><th class="num">CPU pic</th><th class="num">Mémoire</th><th class="num">Mém. moyenne</th><th class="num">Mém. pic</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+// ================= Palette de commandes (Ctrl+K) =================
+function paletteItems() {
+  const items = [];
+  const pages = [['containers', 'box', 'Conteneurs'], ['images', 'layers', 'Images'], ['volumes', 'disk', 'Volumes'], ['networks', 'network', 'Réseaux'], ['stats', 'chart', 'Statistiques'], ['system', 'gauge', 'Système'], ['access', 'shield', 'Accès']];
+  for (const [v, ic, l] of pages) items.push({ ic, label: l, hint: 'Page', run: () => go(v) });
+  for (const p of allProjectNames()) {
+    const cs = S.containers.filter((c) => proj(c) === p);
+    const up = cs.filter((c) => c.State === 'running').length;
+    items.push({ ic: 'stack', label: p, hint: `Projet · ${groupState(cs).label}`, run: () => go('project', { project: p, projectTab: 'services' }) });
+    items.push({ ic: 'logs', label: `Logs de ${p}`, hint: 'Projet', run: () => go('project', { project: p, projectTab: 'logs' }) });
+    if (S.projects[p]) {
+      if (up < cs.length || !cs.length) items.push({ ic: 'play', label: `Up ${p}`, hint: 'docker compose up -d', run: () => runCompose(p, 'up') });
+      if (up) items.push({ ic: 'stop', label: `Stop ${p}`, hint: 'docker compose stop', run: () => runCompose(p, 'stop') });
+      if (cs.length) items.push({ ic: 'restart', label: `Restart ${p}`, hint: 'docker compose restart', run: () => runCompose(p, 'restart') });
+    }
+  }
+  for (const c of S.containers) {
+    items.push({ ic: 'box', label: svc(c) ? `${svc(c)} (${proj(c)})` : cname(c), hint: `Conteneur · ${cstate(c).label}`, run: () => openDetail(c.Id, 'logs') });
+  }
+  items.push({ ic: 'plus', label: 'Ajouter un projet Compose', hint: 'Action', run: async () => { try { const r = await api('addProject'); if (r) go('project', { project: r.name, projectTab: 'services' }); } catch (e) { toast(e.message, true); } } });
+  items.push({ ic: 'lock', label: S.lock?.enabled ? 'Verrouiller Quai' : 'Protéger Quai par un code', hint: 'Ctrl+L', run: () => lockOrSetup() });
+  items.push({ ic: document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon', label: 'Changer de thème', hint: 'Clair / sombre', run: () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark') });
+  items.push({ ic: 'download', label: 'Rechercher des mises à jour', hint: `v${S.app?.version || ''}`, run: () => checkForUpdate(true) });
+  items.push({ ic: 'settings', label: 'Réglages', hint: 'Action', run: () => openSettings() });
+  return items;
+}
+function fuzzy(q, text) {
+  q = q.toLowerCase(); text = text.toLowerCase();
+  if (!q) return 1;
+  const i = text.indexOf(q);
+  if (i >= 0) return 100 - i;
+  let j = 0;
+  for (const ch of text) if (ch === q[j]) j++;
+  return j === q.length ? 10 : 0;
+}
+function openPalette() {
+  if (document.querySelector('.lockscreen') || $('.palette')) return;
+  const all = paletteItems();
+  const el = document.createElement('div');
+  el.className = 'backdrop palette-wrap';
+  el.innerHTML = `<div class="palette"><div class="palette-in">${icon('search')}<input id="palQ" placeholder="Aller à une page, un projet, un conteneur ou lancer une action…" autocomplete="off"><kbd>Échap</kbd></div><div class="palette-list" id="palList"></div></div>`;
+  document.body.appendChild(el);
+  let sel = 0, shown = [];
+  const draw = () => {
+    const q = $('#palQ', el).value.trim();
+    shown = all.map((it) => ({ it, sc: Math.max(fuzzy(q, it.label), fuzzy(q, it.hint) / 2) })).filter((x) => x.sc > 0).sort((a, b) => b.sc - a.sc).slice(0, 12).map((x) => x.it);
+    sel = Math.min(sel, Math.max(0, shown.length - 1));
+    $('#palList', el).innerHTML = shown.length ? shown.map((it, i) => `<div class="pal-item ${i === sel ? 'sel' : ''}" data-i="${i}">${icon(it.ic)}<span>${esc(it.label)}</span><em>${esc(it.hint)}</em></div>`).join('') : '<div class="pal-empty">Rien ne correspond.</div>';
+  };
+  const close = () => el.remove();
+  const runSel = (i) => { const it = shown[i]; close(); if (it) it.run(); };
+  $('#palQ', el).addEventListener('input', () => { sel = 0; draw(); });
+  $('#palQ', el).addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(shown.length - 1, sel + 1); draw(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); draw(); }
+    else if (e.key === 'Enter') { e.preventDefault(); runSel(sel); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  el.addEventListener('mousedown', (e) => { if (e.target === el) close(); });
+  $('#palList', el).addEventListener('click', (e) => { const r = e.target.closest('.pal-item'); if (r) runSel(Number(r.dataset.i)); });
+  draw();
+  $('#palQ', el).focus();
 }
 
 // ================= Historique des actions =================
@@ -796,6 +948,7 @@ function setTheme(t) {
   document.documentElement.dataset.theme = t;
   localStorage.setItem('theme', t);
   $('#btnTheme').innerHTML = icon(t === 'dark' ? 'moon' : 'sun');
+  if (typeof drawCharts === 'function') drawCharts();
 }
 
 // ================= Événements =================
@@ -840,6 +993,7 @@ document.addEventListener('click', async (e) => {
     case 'open-folder': quai.openFolder(t.dataset.dir); break;
     case 'open-url': e.stopPropagation(); api('openExternal', t.dataset.url); break;
     case 'lock-setup': lockOrSetup(); break;
+    case 'stats-range': S.statsRange = Number(t.dataset.v); localStorage.setItem('statsRange', S.statsRange); S.statsData = null; render(); await loadStats(); render(); break;
     case 'add-project': {
       try { const r = await api('addProject'); if (r) { toast(`Projet ${r.name} ajouté`); await refresh(); go('project', { project: r.name, projectTab: 'services' }); } }
       catch (x) { toast(x.message, true); }
@@ -874,13 +1028,17 @@ document.addEventListener('click', async (e) => {
     default: break;
   }
 });
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'statsProject') { S.statsProject = e.target.value; render(); }
+});
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'pullRef') pullImage();
   const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
+  if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
   if (mod && e.key.toLowerCase() === 'l') { e.preventDefault(); lockOrSetup(); }
   if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); refresh(); toast('Actualisé'); }
-  if (mod && /^[1-6]$/.test(e.key)) { e.preventDefault(); go(['containers', 'images', 'volumes', 'networks', 'system', 'access'][e.key - 1]); }
+  if (mod && /^[1-7]$/.test(e.key)) { e.preventDefault(); go(['containers', 'images', 'volumes', 'networks', 'stats', 'system', 'access'][e.key - 1]); }
+  if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) { e.preventDefault(); $('#search').focus(); }
   if (e.key === 'Escape') { if ($('#modalRoot').innerHTML) $('#modalRoot').innerHTML = ''; else if (S.search) { $('#search').value = ''; S.search = ''; render(); } }
 });
 $('#search').addEventListener('input', (e) => {
@@ -888,6 +1046,14 @@ $('#search').addEventListener('input', (e) => {
   if (S.view === 'container' || S.view === 'system') go('containers'); else render();
 });
 $('#btnSettings').onclick = () => openSettings();
+$('#btnPalette').onclick = () => openPalette();
+$('#btnCollapse').onclick = () => {
+  const on = !document.body.classList.contains('nav-collapsed');
+  document.body.classList.toggle('nav-collapsed', on);
+  localStorage.setItem('navCollapsed', on ? '1' : '');
+  setTimeout(drawCharts, 220);
+};
+if (localStorage.getItem('navCollapsed')) document.body.classList.add('nav-collapsed');
 $('#btnLock').onclick = () => lockOrSetup();
 // Le badge vérifie toujours GitHub avant de répondre : mise à jour s'il y en a une, sinon les nouveautés
 $('#verBadge').onclick = async () => {
@@ -1249,6 +1415,7 @@ async function boot() {
     window.addEventListener('focus', () => { if (Date.now() - lastCheck > 30 * 60 * 1000) checkForUpdate(); });
   }
 }
+$('#main').innerHTML = '<div class="skeleton-head"></div><div class="skeleton-cards"><div></div><div></div><div></div><div></div></div><div class="skeleton-chart"></div>';
 (async () => {
   document.querySelectorAll('[data-icon]').forEach((el) => { el.outerHTML = icon(el.dataset.icon); });
   setTheme(localStorage.getItem('theme') || 'dark');

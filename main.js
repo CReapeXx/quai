@@ -193,6 +193,70 @@ async function githubInfo(project) {
   return data;
 }
 
+// ================= Historique des statistiques =================
+// Toutes les 10 s : CPU et mémoire de chaque conteneur partagé en cours d'exécution.
+// Gardé 24 h, sur cette machine uniquement (fichier privé dans le dossier de config).
+const STATS_EVERY = 10000, STATS_KEEP = 24 * 3600 * 1000;
+const statsFile = () => path.join(app.getPath('userData'), 'stats-history.json');
+let statsHist = {}; // nom du conteneur -> { project, service, pts: [[t, cpu, mem]] }
+let statsDirty = false;
+function loadStatsHist() {
+  try { statsHist = JSON.parse(fs.readFileSync(statsFile(), 'utf8')); } catch { statsHist = {}; }
+}
+function saveStatsHist() {
+  if (!statsDirty) return;
+  statsDirty = false;
+  try { fs.writeFileSync(statsFile(), JSON.stringify(statsHist), { mode: 0o600 }); } catch { /* disque plein ? on réessaiera */ }
+}
+async function sampleStats() {
+  let list;
+  try { list = (await handlers.containers()).filter((c) => c.State === 'running'); } catch { return; }
+  const now = Date.now();
+  await Promise.all(list.map(async (c) => {
+    try {
+      const s = await docker('GET', `/containers/${c.Id}/stats?stream=false`);
+      const mem = s.memory_stats || {};
+      const cache = mem.stats?.inactive_file || mem.stats?.cache || 0;
+      const name = nameOf(c);
+      const h = statsHist[name] ||= { project: c.Labels?.['com.docker.compose.project'] || null, service: c.Labels?.['com.docker.compose.service'] || null, pts: [] };
+      h.pts.push([now, Math.round(cpuPercent(s) * 100) / 100, Math.max(0, (mem.usage || 0) - cache)]);
+    } catch { /* conteneur arrêté entre-temps */ }
+  }));
+  for (const [k, h] of Object.entries(statsHist)) {
+    h.pts = h.pts.filter((p) => now - p[0] <= STATS_KEEP);
+    if (!h.pts.length) delete statsHist[k];
+  }
+  statsDirty = true;
+}
+// Renvoie l'historique sur une période, réduit à ~maxPts points par série (moyenne par tranche)
+function statsHistory(rangeMs = 3600000, maxPts = 180) {
+  const map = accessMap();
+  const now = Date.now(), from = now - Math.min(rangeMs, STATS_KEEP);
+  const bucket = Math.max(STATS_EVERY, Math.ceil((now - from) / maxPts));
+  const series = [];
+  for (const [name, h] of Object.entries(statsHist)) {
+    const key = h.project ? `project:${h.project}` : `container:${name}`;
+    if (map[key] !== 'allow') continue;
+    const pts = h.pts.filter((p) => p[0] >= from);
+    if (!pts.length) continue;
+    const out = []; let b = null;
+    for (const [t, cpu, mem] of pts) {
+      const k = Math.floor(t / bucket);
+      if (!b || b.k !== k) { if (b) out.push([b.t / b.n, b.cpu / b.n, b.mem / b.n]); b = { k, t: 0, cpu: 0, mem: 0, n: 0 }; }
+      b.t += t; b.cpu += cpu; b.mem += mem; b.n++;
+    }
+    if (b) out.push([b.t / b.n, b.cpu / b.n, b.mem / b.n]);
+    const cpus = pts.map((p) => p[1]), mems = pts.map((p) => p[2]);
+    series.push({
+      name, project: h.project, service: h.service, pts: out,
+      cpu: { now: cpus.at(-1), avg: cpus.reduce((a, x) => a + x, 0) / cpus.length, max: Math.max(...cpus) },
+      mem: { now: mems.at(-1), avg: mems.reduce((a, x) => a + x, 0) / mems.length, max: Math.max(...mems) },
+      last: pts.at(-1)[0],
+    });
+  }
+  return { from, to: now, every: STATS_EVERY, bucket, series };
+}
+
 // ================= Bilan de sécurité =================
 async function securityReport() {
   const st = security.status();
@@ -381,6 +445,7 @@ const handlers = {
   lockIdle: (minutes) => security.setIdle(minutes),
   // ---------- Version et mises à jour ----------
   securityReport: () => securityReport(),
+  statsHistory: (rangeMs) => statsHistory(Number(rangeMs) || 3600000),
   appVersion: () => ({ version: app.getVersion(), packaged: app.isPackaged, electron: process.versions.electron }),
   whatsNew: () => whatsNew(),
   markSeen: () => { const c = loadConfig(); c.lastSeenVersion = app.getVersion(); saveConfig(c); return true; },
@@ -877,6 +942,11 @@ if (!TEST_MODE && !app.requestSingleInstanceLock()) {
       const st = security.status();
       if (st.enabled && !st.locked && st.idleMinutes > 0 && powerMonitor.getSystemIdleTime() >= st.idleMinutes * 60) security.lockNow();
     }, 30000);
+    loadStatsHist();
+    sampleStats();
+    setInterval(sampleStats, STATS_EVERY);
+    setInterval(saveStatsHist, 120000);
+    app.on('before-quit', saveStatsHist);
     const s = appSettings();
     if (s.tray) createTray();
     createWindow(process.argv.includes('--hidden') && !!tray);
