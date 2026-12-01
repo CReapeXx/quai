@@ -17,4 +17,6 @@ contextBridge.exposeInMainWorld('quai', {
   onEngineLive: (cb) => ipcRenderer.on('engine-live', (_e, d) => cb(d)),
   onOpenProject: (cb) => ipcRenderer.on('open-project', (_e, d) => cb(d)),
   onAccessPending: (cb) => ipcRenderer.on('access-pending', (_e, d) => cb(d)),
+  onLocked: (cb) => ipcRenderer.on('locked', (_e, d) => cb(d)),
+  onUpdateProgress: (cb) => ipcRenderer.on('update-progress', (_e, d) => cb(d)),
 });

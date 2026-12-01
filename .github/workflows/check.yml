@@ -1,0 +1,30 @@
+name: Check
+
+# Vérifie chaque pull request et chaque push sur main : syntaxe, scripts, et construction du paquet.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Syntaxe JavaScript
+        run: for f in main.js preload.js lib/*.js renderer/*.js build/*.js; do node --check "$f"; done
+      - name: Scripts shell
+        run: bash -n build-deb.sh && bash -n install.sh
+      - name: Pas de secret ni de donnée perso dans le code
+        run: |
+          ! git grep -nE '(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY)' -- . ':!*.md'
+      - name: Construction du paquet
+        run: ./build-deb.sh

@@ -408,3 +408,36 @@ a.pill { cursor: pointer; }
 .onboard-actions .skip { margin: 0; }
 .warn-text { color: var(--amber); display: flex; align-items: center; gap: 5px; }
 .warn-text .i { width: 13px; height: 13px; }
+
+/* ================= Version et mises à jour ================= */
+.ver { margin-left: 2px; font: 700 10.5px/1 var(--mono); color: rgba(255,255,255,.85); background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.22); border-radius: 99px; padding: 3px 7px; position: relative; }
+.ver:hover { background: rgba(255,255,255,.26); }
+.ver.has-update { background: var(--green); border-color: var(--green); color: #fff; }
+.ver.has-update::after { content: ""; position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border-radius: 50%; background: #ffd34d; box-shadow: 0 0 0 2px #1d63ed; animation: blink 1.6s infinite; }
+.ver.big { font-size: 13px; padding: 5px 12px; color: var(--text); background: var(--surface-2); border-color: var(--border); }
+.ver.big.new { background: var(--ok-soft); color: var(--green); border-color: transparent; }
+.upd-versions { display: flex; align-items: center; gap: 10px; }
+.upd-versions .i { color: var(--muted); }
+.notes { user-select: text; }
+.notes ul { margin: 4px 0 8px; padding-left: 20px; }
+.notes li { margin: 4px 0; line-height: 1.5; }
+.notes h4 { margin: 10px 0 4px; }
+.notes p { margin: 4px 0; }
+.modal .body.notes { max-height: 55vh; overflow: auto; }
+.modal-logo { width: 24px; height: 24px; }
+.upd-bar { height: 8px; border-radius: 99px; background: var(--border); overflow: hidden; }
+.upd-bar span { display: block; height: 100%; width: 2%; background: linear-gradient(90deg, var(--accent), var(--green)); transition: width .3s; }
+.modal footer .left-btn { margin-right: auto; }
+.modal footer a.left { margin-right: auto; }
+
+/* ================= Sécurité ================= */
+.sec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sec-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.section-title .i { vertical-align: -3px; margin-right: 4px; }
+.lockscreen .login-card h1 { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.lockscreen .login-card h1 .i { width: 20px; height: 20px; }
+.lockscreen form { gap: 10px; }
+.lockscreen .input { text-align: center; font-size: 18px; letter-spacing: 4px; }
+select.input { padding-right: 8px; }
+.lockscreen { z-index: 45; }
+[hidden] { display: none !important; }

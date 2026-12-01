@@ -1,11 +1,14 @@
 // Quai — interface graphique locale pour le moteur Docker
-const { app, BrowserWindow, ipcMain, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, safeStorage, session, powerMonitor } = require('electron');
 app.commandLine.appendSwitch('class', 'quai');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
+const { fileURLToPath } = require('url');
+const { createSecurity, assertId, assertProject, assertImage, safeExternalUrl } = require('./lib/security');
+const { createUpdater } = require('./lib/updater');
 
 const SOCKET = process.env.DOCKER_SOCKET || '/var/run/docker.sock';
 // Appli OAuth GitHub publique de Quai (un Client ID n'est pas un secret). Remplaçable dans Réglages.
@@ -19,9 +22,25 @@ function loadConfig() {
   try { return JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch { return {}; }
 }
 function saveConfig(cfg) {
-  fs.mkdirSync(path.dirname(configPath()), { recursive: true });
+  fs.mkdirSync(path.dirname(configPath()), { recursive: true, mode: 0o700 });
   fs.writeFileSync(configPath(), JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  try { fs.chmodSync(configPath(), 0o600); fs.chmodSync(path.dirname(configPath()), 0o700); } catch { /* ignore */ }
 }
+
+// ================= Sécurité des appels IPC =================
+// 1) Seule l'interface de Quai (fichiers locaux de renderer/) peut appeler le moteur.
+// 2) Quand Quai est verrouillé par code, tout est refusé sauf le déverrouillage.
+const security = createSecurity({ loadConfig, saveConfig, onLock: () => sendToUi('locked', true) });
+const RENDERER_DIR = path.join(__dirname, 'renderer');
+function trustedSender(e) {
+  try { return fileURLToPath(e.senderFrame.url).startsWith(RENDERER_DIR + path.sep); } catch { return false; }
+}
+const rawHandle = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (name, fn) => rawHandle(name, async (e, ...args) => {
+  if (!trustedSender(e)) return { ok: false, error: 'Appel refusé' };
+  if (security.isLocked() && !security.LOCK_FREE.has(name)) return { ok: false, error: 'Quai est verrouillé', locked: true };
+  return fn(e, ...args);
+});
 
 // ---------- Client API Docker (socket unix) ----------
 function dockerRaw(method, urlPath, body, headers = {}) {
@@ -164,6 +183,25 @@ async function githubInfo(project) {
   return data;
 }
 
+// ================= Mises à jour et nouveautés =================
+const updater = createUpdater({ currentVersion: app.getVersion(), isPackaged: app.isPackaged, onProgress: (p) => sendToUi('update-progress', p) });
+function changelogSection(version) {
+  try {
+    const txt = fs.readFileSync(path.join(__dirname, 'CHANGELOG.md'), 'utf8');
+    const out = []; let on = false;
+    for (const l of txt.split('\n')) {
+      if (/^## /.test(l)) { if (on) break; on = l.slice(3).trim() === version; continue; }
+      if (on) out.push(l);
+    }
+    return out.join('\n').trim();
+  } catch { return ''; }
+}
+function whatsNew() {
+  const c = loadConfig();
+  const v = app.getVersion();
+  return { version: v, previous: c.lastSeenVersion || null, isNew: !!c.lastSeenVersion && c.lastSeenVersion !== v, firstRun: !c.lastSeenVersion, notes: changelogSection(v) };
+}
+
 // ================= Contrôle d'accès =================
 // Chaque projet Compose (ou conteneur isolé) a une décision : 'allow' ou 'lock'.
 // Les éléments verrouillés sont filtrés ici, avant d'arriver dans l'interface : Quai fait comme s'ils n'existaient pas.
@@ -180,6 +218,7 @@ const isLockedLabels = (labels, map = accessMap()) => {
   return p ? map[`project:${p}`] !== 'allow' : false;
 };
 async function assertAllowed(id) {
+  assertId(id, 'Conteneur');
   const c = await docker('GET', `/containers/${enc(id)}/json`);
   if (!isAllowed(c)) throw new Error('Ce conteneur est verrouillé : Quai n\'y a pas accès.');
   return c;
@@ -228,6 +267,8 @@ const COMPOSE_ACTIONS = {
 };
 function runCompose(project, action) {
   return new Promise((resolve) => {
+    try { assertProject(project); } catch (e) { return resolve({ ok: false, error: e.message }); }
+    if (security.isLocked()) return resolve({ ok: false, error: 'Quai est verrouillé' });
     const p = (loadConfig().projects || {})[project];
     if (accessMap()[`project:${project}`] !== 'allow') return resolve({ ok: false, error: 'Projet verrouillé' });
     if (!p || !COMPOSE_ACTIONS[action]) return resolve({ ok: false, error: 'Projet ou action inconnu' });
@@ -247,8 +288,27 @@ function runCompose(project, action) {
   });
 }
 ipcMain.handle('compose', (_e, project, action) => runCompose(project, action));
-ipcMain.handle('openFolder', (_e, dir) => { if (fs.existsSync(dir)) shell.openPath(dir); });
+ipcMain.handle('openFolder', (_e, dir) => {
+  // Uniquement le dossier d'un projet partagé
+  const allowed = Object.entries(loadConfig().projects || {}).some(([k, p]) => p.workingDir === dir && accessMap()[`project:${k}`] === 'allow');
+  if (allowed && fs.existsSync(dir)) shell.openPath(dir);
+});
 const handlers = {
+  // ---------- Verrou ----------
+  lockStatus: () => security.status(),
+  unlock: (code) => security.unlock(code),
+  lockNow: () => security.lockNow(),
+  lockSet: ({ current, next, idleMinutes }) => security.setCode(current, next, idleMinutes),
+  lockRemove: (current) => security.removeCode(current),
+  lockIdle: (minutes) => security.setIdle(minutes),
+  // ---------- Version et mises à jour ----------
+  appVersion: () => ({ version: app.getVersion(), packaged: app.isPackaged, electron: process.versions.electron }),
+  whatsNew: () => whatsNew(),
+  markSeen: () => { const c = loadConfig(); c.lastSeenVersion = app.getVersion(); saveConfig(c); return true; },
+  checkUpdate: () => updater.check(),
+  installUpdate: async () => { const r = await updater.install(); setTimeout(() => { app.isQuitting = true; app.relaunch(); app.exit(0); }, 1200); return r; },
+  skipVersion: (v) => { const c = loadConfig(); c.skippedVersion = v; saveConfig(c); return true; },
+  updatePrefs: () => ({ skippedVersion: loadConfig().skippedVersion || null }),
   ping: async () => (await dockerRaw('GET', '/_ping')).buf.toString() === 'OK',
   info: () => docker('GET', '/info'),
   version: () => docker('GET', '/version'),
@@ -304,7 +364,7 @@ const handlers = {
     }));
     return out;
   },
-  imageInspect: (id) => docker('GET', `/images/${enc(id)}/json`),
+  imageInspect: (id) => assertId(id, 'Image') && docker('GET', `/images/${enc(id)}/json`),
   inspect: (id) => assertAllowed(id),
   start: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/start`); },
   stop: async (id) => { await assertAllowed(id); return docker('POST', `/containers/${enc(id)}/stop`); },
@@ -329,8 +389,11 @@ const handlers = {
   },
 
   images: () => docker('GET', '/images/json'),
-  removeImage: (id) => docker('DELETE', `/images/${enc(id)}?force=1`),
+  removeImage: (id) => assertId(id, 'Image') && docker('DELETE', `/images/${enc(id)}?force=1`),
   runImage: async ({ image, name, ports, env }) => {
+    assertImage(image);
+    if (name) assertId(name, 'Nom');
+    for (const p of ports || []) if (!/^\d{1,5}$/.test(String(p.host)) || !/^\d{1,5}$/.test(String(p.container))) throw new Error('Port invalide');
     const ExposedPorts = {}, PortBindings = {};
     for (const p of ports || []) {
       const key = `${p.container}/tcp`;
@@ -351,12 +414,14 @@ const handlers = {
     return { ...v, Volumes: (v.Volumes || []).filter((x) => !isLockedLabels(x.Labels, map)) };
   },
   removeVolume: async (name) => {
+    assertId(name, 'Volume');
     const v = await docker('GET', `/volumes/${enc(name)}`);
     if (isLockedLabels(v.Labels)) throw new Error('Volume d\'un projet verrouillé');
     return docker('DELETE', `/volumes/${enc(name)}`);
   },
   networks: async () => { const map = accessMap(); return (await docker('GET', '/networks')).filter((n) => !isLockedLabels(n.Labels, map)); },
   removeNetwork: async (id) => {
+    assertId(id, 'Réseau');
     const n = await docker('GET', `/networks/${enc(id)}`);
     if (isLockedLabels(n.Labels)) throw new Error('Réseau d\'un projet verrouillé');
     return docker('DELETE', `/networks/${enc(id)}`);
@@ -395,9 +460,7 @@ const handlers = {
     return docker('POST', map[what]);
   },
 
-  openExternal: (url) => {
-    if (/^https?:\/\//.test(url)) shell.openExternal(url);
-  },
+  openExternal: (url) => { if (safeExternalUrl(url)) shell.openExternal(url); },
   openTerminal: async (id) => {
     await assertAllowed(id);
     // Ouvre le terminal du système avec un shell dans le conteneur
@@ -529,6 +592,7 @@ for (const [name, fn] of Object.entries(handlers)) {
 
 // Téléchargement d'image avec progression envoyée au rendu
 ipcMain.handle('pull', (_e, ref) => new Promise((resolve) => {
+  try { assertImage(ref); } catch (e) { return resolve({ ok: false, error: e.message }); }
   let [image, tag] = ref.split(/:(?=[^/]+$)/);
   tag = tag || 'latest';
   const req = http.request({ socketPath: SOCKET, method: 'POST', path: `/images/create?fromImage=${enc(image)}&tag=${enc(tag)}` }, (res) => {
@@ -590,6 +654,7 @@ function watchEvents() {
       for (const l of lines) {
         let ev; try { ev = JSON.parse(l); } catch { continue; }
         if (/^exec_/.test(ev.Action)) continue; // les healthchecks lancent des exec toutes les secondes
+        if (security.isLocked()) continue;
         if (ev.Type === 'container' && !/^(destroy)$/.test(ev.Action)) {
           const key = accessKey({ Labels: ev.Actor?.Attributes, Name: ev.Actor?.Attributes?.name });
           const decision = accessMap()[key];
@@ -624,6 +689,10 @@ function destroyTray() { tray?.destroy(); tray = null; }
 function scheduleTrayUpdate() { if (!tray) return; clearTimeout(trayTimer); trayTimer = setTimeout(updateTray, 400); }
 async function updateTray() {
   if (!tray) return;
+  if (security.isLocked()) {
+    tray.setContextMenu(Menu.buildFromTemplate([{ label: '🔒 Quai est verrouillé', enabled: false }, { label: 'Ouvrir Quai', click: showWindow }, { type: 'separator' }, { label: 'Quitter Quai', click: () => { app.isQuitting = true; app.quit(); } }]));
+    return;
+  }
   let list = [];
   try { list = await handlers.containers(); } catch { /* moteur arrêté */ }
   const running = list.filter((c) => c.State === 'running').length;
@@ -666,9 +735,15 @@ function createWindow(hidden = false) {
     width: 1320, height: 840, minWidth: 980, minHeight: 620, show: !hidden,
     title: 'Quai', backgroundColor: '#0b1220', autoHideMenuBar: true,
     icon: iconPath(256),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true,
+      webSecurity: true, allowRunningInsecureContent: false, devTools: !app.isPackaged, spellcheck: false,
+    },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // Aucune navigation hors de l'interface locale
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('will-redirect', (e) => e.preventDefault());
   // Avec la barre système activée, fermer la fenêtre la cache au lieu de quitter (comme Docker Desktop)
   win.on('close', (e) => {
     if (!app.isQuitting && appSettings().tray && tray) { e.preventDefault(); win.hide(); }
@@ -693,7 +768,19 @@ if (!process.env.QUAI_SCREENSHOT && !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', showWindow);
+  app.on('web-contents-created', (_e, wc) => { wc.on('will-attach-webview', (ev) => ev.preventDefault()); });
   app.whenReady().then(() => {
+    // Permissions web : uniquement les notifications et l'écriture dans le presse-papiers
+    const allowedPerms = new Set(['notifications', 'clipboard-sanitized-write']);
+    session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(allowedPerms.has(perm)));
+    session.defaultSession.setPermissionCheckHandler((_wc, perm) => allowedPerms.has(perm));
+    // Verrouillage auto : écran verrouillé, mise en veille, ou inactivité
+    powerMonitor.on('lock-screen', () => security.lockNow());
+    powerMonitor.on('suspend', () => security.lockNow());
+    setInterval(() => {
+      const st = security.status();
+      if (st.enabled && !st.locked && st.idleMinutes > 0 && powerMonitor.getSystemIdleTime() >= st.idleMinutes * 60) security.lockNow();
+    }, 30000);
     const s = appSettings();
     if (s.tray) createTray();
     createWindow(process.argv.includes('--hidden') && !!tray);

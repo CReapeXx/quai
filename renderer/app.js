@@ -86,6 +86,7 @@ async function act(fn, okMsg) {
 }
 function modal(html, { wide = false, onClose } = {}) {
   const root = $('#modalRoot');
+  if (document.querySelector('.lockscreen')) return { el: document.createElement('div'), close() {} };
   root.innerHTML = `<div class="backdrop"><div class="modal ${wide ? 'wide' : ''}">${html}</div></div>`;
   const close = () => { root.innerHTML = ''; onClose?.(); };
   root.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
@@ -634,7 +635,7 @@ async function loadAccount() {
   S.gh = {}; loadGitAll(true);
 }
 function showLogin() {
-  let el = $('.login');
+  let el = $('.login:not(.lockscreen)');
   if (!el) { el = document.createElement('div'); el.className = 'login'; document.body.appendChild(el); }
   const conf = S.account.configured;
   el.innerHTML = `<div class="login-card">
@@ -696,6 +697,7 @@ async function githubFlow(el) {
 }
 async function openSettings(focus) {
   S.account = await api('getAccount');
+  await refreshLockButton();
   try { S.appSettings = await api('getAppSettings'); } catch { S.appSettings = {}; }
   const a = S.account, p = a.profile;
   const theme = document.documentElement.dataset.theme;
@@ -707,6 +709,9 @@ async function openSettings(focus) {
           <button class="btn" style="margin-left:auto" id="sLogout">Se déconnecter</button></div>`
           : `<div class="name-cell"><span class="muted">Pas connecté.</span><button class="btn primary" style="margin-left:auto" id="sLogin">Se connecter</button></div>`}
       </div>
+      ${securitySection()}
+      <div class="section-title" style="margin:8px 0 0">${icon('download')} Version</div>
+      <div class="sec-actions"><span>Quai <b>v${esc(S.app?.version)}</b>${S.app?.packaged ? '' : ' (depuis les sources)'}</span><button class="btn" id="sUpd">Rechercher des mises à jour</button><button class="btn" id="sNews">Quoi de neuf ?</button></div>
       <div class="field"><label>Apparence</label><div class="seg" style="align-self:flex-start">
         <button data-theme-set="dark" class="${theme === 'dark' ? 'active' : ''}">${'Sombre'}</button><button data-theme-set="light" class="${theme === 'light' ? 'active' : ''}">Clair</button></div></div>
       <div class="field"><label>Application</label>
@@ -733,6 +738,9 @@ async function openSettings(focus) {
   }));
   $('#sAuto', m.el).onchange = async (e) => { S.appSettings = await api('setAppSetting', 'autostart', e.target.checked); toast(e.target.checked ? 'Quai se lancera à la connexion' : 'Démarrage automatique désactivé'); };
   $('#sTray', m.el).onchange = async (e) => { S.appSettings = await api('setAppSetting', 'tray', e.target.checked); toast(e.target.checked ? 'Quai reste dans la barre système' : 'Fermer la fenêtre quitte Quai'); };
+  wireSecurity(m);
+  $('#sUpd', m.el).onclick = () => { m.close(); checkForUpdate(true); };
+  $('#sNews', m.el).onclick = () => { m.close(); showWhatsNew(true); };
   $('#sNotif', m.el).onchange = (e) => localStorage.setItem('notif', e.target.checked ? 'on' : 'off');
   if (focus === 'github') $('#sGh', m.el).focus();
   if (focus === 'google') $('#sGid', m.el).focus();
@@ -824,6 +832,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'pullRef') pullImage();
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
+  if (mod && e.key.toLowerCase() === 'l' && S.lock?.enabled) { e.preventDefault(); api('lockNow'); }
   if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); refresh(); toast('Actualisé'); }
   if (mod && /^[1-6]$/.test(e.key)) { e.preventDefault(); go(['containers', 'images', 'volumes', 'networks', 'system', 'access'][e.key - 1]); }
   if (e.key === 'Escape') { if ($('#modalRoot').innerHTML) $('#modalRoot').innerHTML = ''; else if (S.search) { $('#search').value = ''; S.search = ''; render(); } }
@@ -833,6 +842,8 @@ $('#search').addEventListener('input', (e) => {
   if (S.view === 'container' || S.view === 'system') go('containers'); else render();
 });
 $('#btnSettings').onclick = () => openSettings();
+$('#btnLock').onclick = () => api('lockNow');
+$('#verBadge').onclick = () => (updateInfo?.available ? showUpdate() : showWhatsNew(true));
 $('#btnAccount').onclick = () => (S.account?.profile ? openSettings() : showLogin());
 $('#btnTheme').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 
@@ -977,6 +988,150 @@ function checkPending() {
 }
 quai.onAccessPending(() => checkPending());
 
+// ================= Notes de version (mini-markdown) =================
+function mdLite(txt) {
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  let html = '', inList = false;
+  for (const raw of String(txt || '').split('\n')) {
+    const l = raw.trimEnd();
+    const m = l.match(/^\s*[-*] (.*)$/);
+    if (m) { if (!inList) { html += '<ul>'; inList = true; } html += `<li>${inline(m[1])}</li>`; continue; }
+    if (/^\s{2,}\S/.test(raw) && inList) { html = html.replace(/<\/li>$/, ` ${inline(l.trim())}</li>`); continue; }
+    if (inList) { html += '</ul>'; inList = false; }
+    if (/^#{2,3} /.test(l)) html += `<h4>${inline(l.replace(/^#+ /, ''))}</h4>`;
+    else if (l.trim()) html += `<p>${inline(l)}</p>`;
+  }
+  return html + (inList ? '</ul>' : '');
+}
+
+// ================= Version, nouveautés, mises à jour =================
+async function initVersion() {
+  try { S.app = await api('appVersion'); } catch { S.app = { version: '?' }; }
+  $('#verBadge').textContent = `v${S.app.version}`;
+}
+async function showWhatsNew(force = false) {
+  const w = await api('whatsNew');
+  if (!force && w.firstRun) { await api('markSeen'); return; }
+  if (!force && !w.isNew) return;
+  const m = modal(`<header>${LOGO_IMG('modal-logo')}<h3>Quoi de neuf dans Quai v${esc(w.version)}</h3><button class="icon-btn" data-close>${icon('x')}</button></header>
+    <div class="body notes">${w.previous && w.isNew ? `<div class="help">Mise à jour depuis la v${esc(w.previous)} réussie.</div>` : ''}${mdLite(w.notes) || '<p class="muted">Pas de notes pour cette version.</p>'}</div>
+    <footer><a class="left" data-action="open-url" data-url="https://github.com/CReapeXx/quai/releases">Toutes les versions</a><button class="btn primary" data-close>Super</button></footer>`, { wide: true });
+  void m;
+  await api('markSeen');
+}
+let updateInfo = null;
+async function checkForUpdate(manual = false) {
+  try {
+    updateInfo = await api('checkUpdate');
+    const prefs = await api('updatePrefs');
+    $('#verBadge').classList.toggle('has-update', !!updateInfo.available);
+    $('#verBadge').title = updateInfo.available ? `Mise à jour disponible : v${updateInfo.version}` : 'Quoi de neuf ?';
+    if (updateInfo.available && (manual || prefs.skippedVersion !== updateInfo.version)) showUpdate();
+    else if (manual) toast(`Quai est à jour (v${S.app.version})`);
+  } catch (e) { if (manual) toast(`Impossible de vérifier les mises à jour : ${e.message}`, true); }
+}
+function showUpdate() {
+  const u = updateInfo;
+  if (!u?.available || $('#modalRoot').innerHTML || document.querySelector('.login')) return;
+  const m = modal(`<header>${icon('download')}<h3>Mise à jour disponible</h3><button class="icon-btn" data-close>${icon('x')}</button></header>
+    <div class="body">
+      <div class="upd-versions"><span class="ver big">v${esc(u.current)}</span>${icon('chevron')}<span class="ver big new">v${esc(u.version)}</span></div>
+      <div class="notes">${mdLite(u.notes) || '<p class="muted">Pas de notes.</p>'}</div>
+      <div id="updState"></div>
+    </div>
+    <footer><button class="btn left-btn" id="updSkip">Ignorer cette version</button><button class="btn" data-close>Plus tard</button>
+      ${u.canInstall ? `<button class="btn primary" id="updGo">${icon('download')}Mettre à jour</button>` : `<button class="btn primary" data-action="open-url" data-url="${esc(u.url)}">Voir la release</button>`}</footer>`, { wide: true });
+  $('#updSkip', m.el).onclick = async () => { await api('skipVersion', u.version); m.close(); toast(`v${u.version} ignorée`); };
+  const go = $('#updGo', m.el);
+  if (go) go.onclick = async () => {
+    go.disabled = true; $('#updSkip', m.el).disabled = true;
+    $('#updState', m.el).innerHTML = `<div class="upd-bar"><span id="updFill"></span></div><div class="sub" id="updText">Téléchargement…</div>`;
+    try {
+      await api('installUpdate');
+      $('#updText').textContent = 'Installé ! Redémarrage de Quai…';
+      $('#updFill').style.width = '100%';
+    } catch (e) {
+      $('#updState', m.el).innerHTML = `<div class="err-text">${esc(e.message)}</div>`;
+      go.disabled = false; $('#updSkip', m.el).disabled = false;
+    }
+  };
+}
+quai.onUpdateProgress((p) => {
+  const fill = $('#updFill'), text = $('#updText');
+  if (!fill) return;
+  if (p.phase === 'download' && p.size) { fill.style.width = `${Math.round((p.got / p.size) * 90)}%`; text.textContent = `Téléchargement… ${bytes(p.got)} / ${bytes(p.size)}`; }
+  if (p.phase === 'install') { fill.style.width = '95%'; text.textContent = 'Somme de contrôle vérifiée ✓ — autorise l\'installation dans la fenêtre du système…'; }
+});
+
+// ================= Verrou par code =================
+async function showLockScreen() {
+  if (document.querySelector('.lockscreen')) return;
+  $('#modalRoot').innerHTML = '';
+  document.querySelectorAll('.login').forEach((x) => x.remove());
+  const el = document.createElement('div'); el.className = 'login lockscreen';
+  el.innerHTML = `<div class="login-card">
+    ${LOGO_IMG('logo-big')}
+    <h1>${icon('lock')} Quai est verrouillé</h1>
+    <p class="lead">Entre ton code pour accéder à tes conteneurs.</p>
+    <form id="lkForm"><input class="input" id="lkCode" type="password" placeholder="Code" autocomplete="off" autofocus>
+      <button class="sso dh" type="submit">Déverrouiller</button></form>
+    <div class="err-text" id="lkErr"></div>
+  </div>`;
+  document.body.appendChild(el);
+  $('#lkCode', el).focus();
+  $('#lkForm', el).onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('unlock', $('#lkCode', el).value);
+      el.remove();
+      await boot();
+    } catch (x) { $('#lkErr', el).textContent = x.message; $('#lkCode', el).value = ''; $('#lkCode', el).focus(); }
+  };
+}
+quai.onLocked(() => { clearInterval(detailTimer); clearInterval(projectLogTimer); $('#main').innerHTML = ''; showLockScreen(); });
+async function refreshLockButton() {
+  try { const st = await api('lockStatus'); $('#btnLock').hidden = !st.enabled; S.lock = st; } catch { /* ignore */ }
+}
+function securitySection() {
+  const st = S.lock || {};
+  const idle = st.idleMinutes ?? 15;
+  const opts = [[5, '5 min'], [15, '15 min'], [30, '30 min'], [60, '1 h'], [0, 'Jamais']].map(([v, l]) => `<option value="${v}" ${v === idle ? 'selected' : ''}>${l}</option>`).join('');
+  return `<div class="section-title" style="margin:8px 0 0">${icon('shield')} Sécurité</div>
+    <div class="help">Un code empêche quelqu'un d'utiliser Quai sur ta session : sans le code, Quai refuse toute action Docker.
+      Quai se verrouille aussi quand tu verrouilles l'écran, quand le PC se met en veille et après une période d'inactivité.</div>
+    ${st.enabled ? `
+      <div class="sec-grid">
+        <div class="field"><label>Verrouillage auto après</label><select class="input" id="secIdle">${opts}</select></div>
+        <div class="field"><label>&nbsp;</label><button class="btn" id="secLockNow">${icon('lock')}Verrouiller maintenant</button></div>
+      </div>
+      <div class="sec-grid">
+        <input class="input" type="password" id="secCur" placeholder="Code actuel" autocomplete="off">
+        <input class="input" type="password" id="secNew" placeholder="Nouveau code (4 caractères min.)" autocomplete="off">
+      </div>
+      <div class="sec-actions"><button class="btn" id="secChange">Changer le code</button><button class="btn danger" id="secRemove">Retirer le code</button><span class="err-text" id="secErr"></span></div>`
+    : `<div class="sec-grid">
+        <input class="input" type="password" id="secNew" placeholder="Nouveau code (4 caractères min.)" autocomplete="off">
+        <input class="input" type="password" id="secNew2" placeholder="Confirme le code" autocomplete="off">
+      </div>
+      <div class="sec-actions"><select class="input" id="secIdle" style="width:auto">${opts}</select><button class="btn primary" id="secSet">${icon('lock')}Protéger Quai par un code</button><span class="err-text" id="secErr"></span></div>`}`;
+}
+function wireSecurity(m) {
+  const err = (t) => { $('#secErr', m.el).textContent = t; };
+  $('#secSet', m.el)?.addEventListener('click', async () => {
+    const a = $('#secNew', m.el).value, b = $('#secNew2', m.el).value;
+    if (a !== b) return err('Les deux codes ne sont pas identiques.');
+    try { await api('lockSet', { current: '', next: a, idleMinutes: Number($('#secIdle', m.el).value) }); toast('Quai est protégé par un code'); m.close(); refreshLockButton(); } catch (e) { err(e.message); }
+  });
+  $('#secChange', m.el)?.addEventListener('click', async () => {
+    try { await api('lockSet', { current: $('#secCur', m.el).value, next: $('#secNew', m.el).value }); toast('Code changé'); m.close(); } catch (e) { err(e.message); }
+  });
+  $('#secRemove', m.el)?.addEventListener('click', async () => {
+    try { await api('lockRemove', $('#secCur', m.el).value); toast('Code retiré'); m.close(); refreshLockButton(); } catch (e) { err(e.message); }
+  });
+  $('#secIdle', m.el)?.addEventListener('change', async (e) => { if (S.lock?.enabled) { await api('lockIdle', Number(e.target.value)); toast('Délai enregistré'); refreshLockButton(); } });
+  $('#secLockNow', m.el)?.addEventListener('click', () => { m.close(); api('lockNow'); });
+}
+
 // ================= Temps réel =================
 // Chaque événement Docker (create, start, die, destroy, health_status…) rafraîchit l'affichage tout de suite,
 // quel que soit le projet ou la commande qui l'a déclenché (terminal, VS Code, docker compose, Quai…).
@@ -993,15 +1148,30 @@ quai.onEngineLive((live) => { S.live = live; setEngine(live); if (live) refresh(
 quai.onOpenProject((p) => go('project', { project: p, projectTab: 'services' }));
 
 // ================= Démarrage =================
-(async () => {
-  document.querySelectorAll('[data-icon]').forEach((el) => { el.outerHTML = icon(el.dataset.icon); });
-  setTheme(localStorage.getItem('theme') || 'dark');
+const locked = () => !!document.querySelector('.lockscreen');
+let booted = false;
+async function boot() {
   try { [S.info, S.version] = await Promise.all([api('info'), api('version')]); } catch { /* moteur arrêté */ }
   try { S.live = await api('engineLive'); } catch { /* ignore */ }
   await refresh();
   refreshStats();
   await loadAccount();
-  setInterval(() => { if (!$('#modalRoot').innerHTML && !document.hidden) refresh(); }, 10000);
-  setInterval(refreshStats, 4000);
-  setInterval(async () => { try { S.info = await api('info'); } catch { /* ignore */ } }, 15000);
+  await refreshLockButton();
+  if (!document.querySelector('.login')) await showWhatsNew();
+  if (!booted) {
+    booted = true;
+    setTimeout(() => checkForUpdate(), 4000);
+    setInterval(() => checkForUpdate(), 6 * 3600 * 1000);
+  }
+}
+(async () => {
+  document.querySelectorAll('[data-icon]').forEach((el) => { el.outerHTML = icon(el.dataset.icon); });
+  setTheme(localStorage.getItem('theme') || 'dark');
+  await initVersion();
+  setInterval(() => { if (!locked() && !$('#modalRoot').innerHTML && !document.hidden) refresh(); }, 10000);
+  setInterval(() => { if (!locked()) refreshStats(); }, 4000);
+  setInterval(async () => { if (locked()) return; try { S.info = await api('info'); } catch { /* ignore */ } }, 15000);
+  const st = await api('lockStatus').catch(() => ({}));
+  S.lock = st;
+  if (st.locked) showLockScreen(); else boot();
 })();

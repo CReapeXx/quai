@@ -27,7 +27,9 @@ jobs:
       - name: Construire le paquet
         run: |
           ./build-deb.sh
-          cp dist/quai_*_amd64.deb dist/quai_amd64.deb
+          V="${GITHUB_REF_NAME#v}"
+          cp "dist/quai_${V}_amd64.deb" dist/quai_amd64.deb
+          (cd dist && sha256sum "quai_${V}_amd64.deb" quai_amd64.deb > SHA256SUMS && cat SHA256SUMS)
 
       - name: Publier la release
         env:
@@ -37,4 +39,4 @@ jobs:
           awk -v v="$V" '$0 ~ "^## " v {f=1; next} /^## /{f=0} f' CHANGELOG.md > notes.md
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" --title "Quai $GITHUB_REF_NAME" --notes-file notes.md
-          gh release upload "$GITHUB_REF_NAME" dist/quai_*_amd64.deb --clobber
+          gh release upload "$GITHUB_REF_NAME" "dist/quai_${V}_amd64.deb" dist/quai_amd64.deb dist/SHA256SUMS --clobber

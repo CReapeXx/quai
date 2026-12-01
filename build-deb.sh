@@ -22,7 +22,7 @@ rm -f "$STAGE/opt/Quai/resources/default_app.asar"
 # Code de l'application
 APP="$STAGE/opt/Quai/resources/app"
 mkdir -p "$APP/build"
-cp -a main.js preload.js renderer "$APP/"
+cp -a main.js preload.js lib renderer CHANGELOG.md "$APP/"
 cp -a build/icons "$APP/build/"
 node -e "
   const p = require('./package.json');

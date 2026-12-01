@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+- **Mises à jour dans l'app** : Quai vérifie les nouvelles versions et propose de se mettre à jour en un clic.
+  Le paquet est vérifié (SHA-256) puis installé via la fenêtre d'authentification du système, et Quai redémarre tout seul.
+- **Version affichée** en haut de la fenêtre, et fenêtre « Quoi de neuf » après chaque mise à jour.
+- **Verrou par code** (optionnel) : Quai refuse toute action tant qu'il n'est pas déverrouillé.
+  Verrouillage auto à la veille, au verrouillage de l'écran et après inactivité. `Ctrl+L` pour verrouiller.
+- **Sécurité renforcée** : appels au moteur réservés à l'interface de Quai, entrées validées, navigation et webviews bloquées,
+  permissions web limitées, outils de développement désactivés dans le paquet, config en accès privé.
+
 ## 1.3.1
 
 - Correctif : la construction du paquet télécharge le binaire Electron si npm ne l'a pas fait (release automatique).
