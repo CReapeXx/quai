@@ -469,3 +469,4 @@ select.input { padding-right: 8px; }
 .sec-item.ok .sec-ico { background: var(--ok-soft); color: var(--green); }
 .sec-item.warn .sec-ico { background: var(--warn-soft); color: var(--amber); }
 .sec-item.bad .sec-ico { background: var(--bad-soft); color: var(--red); }
+.ver.checking { opacity: .6; cursor: progress; }

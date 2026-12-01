@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1
+
+- Le badge de version vérifie GitHub à chaque clic : s'il y a une mise à jour, la fenêtre **Mettre à jour** s'ouvre
+  (avant, il pouvait n'afficher que « Quoi de neuf » si l'app était ouverte depuis longtemps).
+- Quai vérifie les mises à jour toutes les 30 minutes et quand tu reviens sur la fenêtre (au lieu de toutes les 6 h).
+
 ## 1.5.0
 
 - **Mises à jour signées** : chaque release est signée (Ed25519) par une clé gardée dans les secrets GitHub.

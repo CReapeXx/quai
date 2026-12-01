@@ -889,7 +889,12 @@ $('#search').addEventListener('input', (e) => {
 });
 $('#btnSettings').onclick = () => openSettings();
 $('#btnLock').onclick = () => lockOrSetup();
-$('#verBadge').onclick = () => (updateInfo?.available ? showUpdate() : showWhatsNew(true));
+// Le badge vérifie toujours GitHub avant de répondre : mise à jour s'il y en a une, sinon les nouveautés
+$('#verBadge').onclick = async () => {
+  const b = $('#verBadge'); b.classList.add('checking');
+  try { await checkForUpdate(false, true); } finally { b.classList.remove('checking'); }
+  if (updateInfo?.available) showUpdate(); else showWhatsNew(true);
+};
 $('#btnAccount').onclick = () => (S.account?.profile ? openSettings() : showLogin());
 $('#btnTheme').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 
@@ -1066,12 +1071,15 @@ async function showWhatsNew(force = false) {
   await api('markSeen');
 }
 let updateInfo = null;
-async function checkForUpdate(manual = false) {
+let lastCheck = 0;
+async function checkForUpdate(manual = false, silent = false) {
+  lastCheck = Date.now();
   try {
     updateInfo = await api('checkUpdate');
     const prefs = await api('updatePrefs');
     $('#verBadge').classList.toggle('has-update', !!updateInfo.available);
     $('#verBadge').title = updateInfo.available ? `Mise à jour disponible : v${updateInfo.version}` : 'Quoi de neuf ?';
+    if (silent) return;
     if (updateInfo.available && (manual || prefs.skippedVersion !== updateInfo.version)) showUpdate();
     else if (manual) toast(`Quai est à jour (v${S.app.version})`);
   } catch (e) { if (manual) toast(`Impossible de vérifier les mises à jour : ${e.message}`, true); }
@@ -1236,7 +1244,9 @@ async function boot() {
   if (!booted) {
     booted = true;
     setTimeout(() => checkForUpdate(), 4000);
-    setInterval(() => checkForUpdate(), 6 * 3600 * 1000);
+    setInterval(() => checkForUpdate(), 30 * 60 * 1000);
+    // Au retour sur la fenêtre, revérifier si la dernière vérification date de plus de 30 min
+    window.addEventListener('focus', () => { if (Date.now() - lastCheck > 30 * 60 * 1000) checkForUpdate(); });
   }
 }
 (async () => {
